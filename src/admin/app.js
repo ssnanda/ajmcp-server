@@ -1031,18 +1031,20 @@ function githubView() {
   const repo = h('input', { value: ghDraft.repo ?? gh.repo, placeholder: 'ssnanda/ajmcp-assistants or its GitHub URL', maxlength: 300, oninput: keep('repo') });
   const branch = h('input', { value: ghDraft.branch ?? gh.branch, maxlength: 100, oninput: keep('branch') });
   const token = h('input', { type: 'password', autocomplete: 'new-password', value: ghDraft.token ?? '', oninput: keep('token'), placeholder: gh.tokenSet ? `Saved (…${gh.tokenHint}); enter a new one to replace` : 'Fine-grained token: Contents read & write on this repo only' });
-  const box = (on) => { const c = h('input', { type: 'checkbox', style: 'width:auto;height:auto;margin:0 6px 0 0' }); c.checked = on; return c; };
+  const box = (on) => { const c = h('input', { type: 'checkbox', style: 'width:auto;height:auto;min-height:0;margin:0 8px 0 0' }); c.checked = on; return c; };
   const push = box(gh.pushOnSave);
   const pull = box(gh.pullOnWebhook);
   const chats = box(gh.syncChats);
-  const check = (c, text) => h('label', { style: 'display:flex;align-items:center;font-weight:400;margin:4px 16px 4px 0' }, c, text);
+  const check = (c, text) => h('label', { class: 'check', style: 'display:flex;align-items:center;font-weight:500;margin:6px 0 2px' }, c, text);
+  const colHead = (text) => h('div', { style: 'font-weight:700;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:4px 0 2px' }, text);
   const choose = (value, options) => { const sel = h('select', null, ...options.map(([v, t]) => h('option', { value: String(v) }, t))); sel.value = String(value); return sel; };
   const poll = choose(gh.pollMinutes ?? 15, [[0, 'Off'], [5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']]);
   const chatEvery = choose(gh.chatMinutes ?? 15, [[5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']]);
   const st = gh.status || {};
-  const lastLine = (label, text) => h('p', { class: 'muted', style: 'margin:2px 0 8px 22px;font-size:12px' }, `${label}: ${text}`);
+  const lastLine = (label, text) => h('p', { class: 'muted', style: 'margin:0 0 8px 22px;font-size:12px' }, `${label}: ${text}`);
   const lastPush = st.lastPush ? `${when(st.lastPush.at)} · ${st.lastPush.committed ? `commit ${st.lastPush.commit}, ${st.lastPush.files} file${st.lastPush.files === 1 ? '' : 's'}` : 'nothing to save'}` : 'never';
-  const lastPull = st.lastPull ? `${when(st.lastPull.at)} · ${st.lastPull.imported.length ? `updated ${st.lastPull.imported.join(', ')}` : 'nothing new'}${(st.lastPull.created || []).length ? ` · new ${st.lastPull.created.join(', ')}` : ''}` : 'never';
+  const pullSource = { manual: 'Pull all', check: 'automatic check', webhook: 'webhook' };
+  const lastPull = st.lastPull ? `${when(st.lastPull.at)} (${pullSource[st.lastPull.source] || 'Pull all'}${st.lastPull.all === false ? ', some assistants' : ', all assistants'}) · ${(st.lastPull.imported || []).length ? `updated ${st.lastPull.imported.join(', ')}` : 'nothing new'}${(st.lastPull.created || []).length ? ` · new ${st.lastPull.created.join(', ')}` : ''}` : 'never';
   const save = h('form', { onsubmit: (e) => {
     e.preventDefault();
     const body = { repo: repo.value.trim(), branch: branch.value.trim() || 'main', pushOnSave: push.checked, pullOnWebhook: pull.checked, syncChats: chats.checked, pollMinutes: Number(poll.value), chatMinutes: Number(chatEvery.value) };
@@ -1068,18 +1070,18 @@ function githubView() {
     // made in GitHub" gates both the webhook and the periodic check (GitHubSync.tick / handleWebhook read pullOnWebhook).
     h('div', { class: 'row' },
       h('div', null,
-        h('label', null, 'Send to GitHub'),
+        colHead('Send to GitHub'),
         check(push, 'Save assistant edits made here to GitHub'),
         lastLine('Last saved', lastPush),
         check(chats, 'Save chat transcripts to GitHub (customer data)'),
         field('Upload new chat transcripts every', chatEvery),
         gh.syncChats ? lastLine('Last upload', st.lastChats ? `${when(st.lastChats.at)} · ${st.lastChats.files} file${st.lastChats.files === 1 ? '' : 's'}` : 'none yet') : null),
       h('div', null,
-        h('label', null, 'Get from GitHub'),
+        colHead('Get from GitHub'),
         check(pull, 'Apply assistant changes made in GitHub (e.g. by ChatGPT)'),
         field('Look for assistant changes every', poll),
         lastLine('Last looked', st.lastPoll ? `${when(st.lastPoll.at)} · ${st.lastPoll.pulled ? 'changes found' : 'no changes'}` : 'not yet'),
-        lastLine('Last applied', lastPull),
+        lastLine('Last pulled', lastPull),
         h('p', { class: 'muted', style: 'margin:4px 0 0' }, 'With the GitHub webhook (below) changes arrive within seconds; this check is the fallback.'))),
     h('button', { type: 'submit' }, 'Save'));
   const actions = h('div', { class: 'row' },

@@ -42,7 +42,8 @@ export class GitHubSync {
     this.pending = new Map();      // siteId -> reason
     this.timer = null;
     this.busy = Promise.resolve();
-    this.status = { lastPush: null, lastPull: null, lastChats: null, lastError: '', unknownFolders: [], rejected: [] };
+    // lastPush / lastPull / lastPoll / lastChats are kept in the store (remember()) so they survive a restart.
+    this.status = { lastPush: null, lastPull: null, lastChats: null, lastError: '', unknownFolders: [], rejected: [], ...(store.githubStatus ? store.githubStatus() : {}) };
     this.chats = new Map();        // chat file path -> markdown (latest full transcript wins)
     this.chatTimer = null;
     this.lastHead = '';            // branch head seen by the periodic check
@@ -70,12 +71,12 @@ export class GitHubSync {
     try { head = (await this.api('GET', `/git/ref/heads/${encodeURIComponent(this.settings.branch)}`)).object.sha; }
     catch (error) { if (error.status === 404 || error.status === 409) return; throw error; }
     this.status.lastPoll = { at: new Date().toISOString(), head: head.slice(0, 7) };
-    if (head === this.lastHead) return;
-    const first = !this.lastHead;
+    if (head === this.lastHead) { this.remember(); return; }
     this.lastHead = head;
     // The first check after a restart also pulls: anything committed while the server was down is picked up.
-    await this.serial(() => this.pull([]));
-    if (!first) this.status.lastPoll.pulled = true;
+    await this.serial(() => this.pull([], 'check'));
+    this.status.lastPoll.pulled = (this.status.lastPull?.imported?.length || 0) + (this.status.lastPull?.created?.length || 0) > 0;
+    this.remember();
   }
 
   /**
@@ -146,8 +147,15 @@ export class GitHubSync {
       try { await this.api('PATCH', `/git/refs/heads/${encodeURIComponent(this.settings.branch)}`, { sha: commit.sha }); }
       catch (error) { if (error.status === 422 && attempt === 0) continue; throw error; }
       this.status.lastChats = { at: new Date().toISOString(), files: changes.length, commit: commit.sha.slice(0, 7) };
+      this.remember();
       return;
     }
+  }
+
+  /** Saves the "last ran" records; best effort (no storage = they just stay in memory). */
+  remember() {
+    try { this.store.setGithubStatus?.({ lastPush: this.status.lastPush, lastPull: this.status.lastPull, lastPoll: this.status.lastPoll, lastChats: this.status.lastChats }); }
+    catch { /* not persisted */ }
   }
 
   get settings() { return this.store.githubSettings(); }
@@ -225,7 +233,7 @@ export class GitHubSync {
           if (path.startsWith(`${site.id}/`) && !(path in desired)) changes.push({ path, mode: '100644', type: 'blob', sha: null });
         }
       }
-      if (!changes.length) { this.status.lastPush = { at: new Date().toISOString(), committed: false, assistants: sites.map((s) => s.id) }; return { committed: false, files: 0 }; }
+      if (!changes.length) { this.status.lastPush = { at: new Date().toISOString(), committed: false, assistants: sites.map((s) => s.id) }; this.remember(); return { committed: false, files: 0 }; }
       const tree = await this.api('POST', '/git/trees', { base_tree: snap.treeSha, tree: changes });
       const names = sites.length > 3 ? `${sites.length} assistants` : sites.map((s) => s.id).join(', ');
       const commit = await this.api('POST', '/git/commits', { message: `Update ${names} (${reason}) ${COMMIT_MARK}`, tree: tree.sha, parents: [snap.commitSha] });
@@ -237,6 +245,7 @@ export class GitHubSync {
       }
       this.status.lastPush = { at: new Date().toISOString(), committed: true, commit: commit.sha.slice(0, 7), files: changes.length, assistants: sites.map((s) => s.id) };
       this.status.lastError = '';
+      this.remember();
       return { committed: true, files: changes.length, commit: commit.sha };
     }
     throw new Error('github_push_conflict');
@@ -276,11 +285,14 @@ export class GitHubSync {
     return { name: tag, commit: snap.commitSha.slice(0, 7), url: `https://github.com/${this.settings.repo}/tree/${encodeURIComponent(tag)}` };
   }
 
-  /** Import the given folders from GitHub (all folders when ids is empty). Only differing folders are applied. */
-  async pull(ids = []) {
+  /**
+   * Import the given folders from GitHub (all folders when ids is empty). Only differing folders are applied.
+   * source: what started it — 'manual' (Pull all), 'check' (periodic), 'webhook' — shown on the admin page.
+   */
+  async pull(ids = [], source = 'manual') {
     if (!this.configured) throw new Error('github_not_configured');
     const snap = await this.snapshot();
-    if (!snap) return { imported: [], unchanged: [], rejected: [], unknown: [] };
+    if (!snap) { this.status.lastPull = { at: new Date().toISOString(), source, all: !ids.length, imported: [], unchanged: [], rejected: [], unknown: [], created: [] }; this.remember(); return { imported: [], unchanged: [], rejected: [], unknown: [] }; }
     const folders = {};
     for (const [path, sha] of Object.entries(snap.files)) {
       const slash = path.indexOf('/');
@@ -327,7 +339,8 @@ export class GitHubSync {
         result.rejected.push({ id, error: String(error.code || error.message) });
       }
     }
-    this.status.lastPull = { at: new Date().toISOString(), ...result };
+    this.status.lastPull = { at: new Date().toISOString(), source, all: !ids.length, ...result };
+    this.remember();
     this.status.unknownFolders = result.unknown;
     this.status.created = result.created;
     this.status.rejected = result.rejected;
@@ -354,7 +367,7 @@ export class GitHubSync {
     const ids = new Set();
     for (const c of commits) for (const p of [...(c.added || []), ...(c.modified || []), ...(c.removed || [])]) { const s = p.indexOf('/'); if (s > 0) ids.add(p.slice(0, s)); }
     if (!ids.size) return { status: 202, body: { ignored: 'no_assistant_folders' } };
-    this.serial(() => this.pull([...ids]));
+    this.serial(() => this.pull([...ids], 'webhook'));
     return { status: 202, body: { pulling: [...ids] } };
   }
 }

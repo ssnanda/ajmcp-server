@@ -80,6 +80,16 @@ function cleanGithub(raw = {}) {
   };
 }
 
+// Only the "last ran" records are kept (each a small plain object with an ISO `at`); errors stay in memory.
+function cleanGithubStatus(raw = {}) {
+  const out = {};
+  for (const key of ['lastPush', 'lastPull', 'lastPoll', 'lastChats']) {
+    const v = raw && raw[key];
+    if (v && typeof v === 'object' && typeof v.at === 'string') out[key] = JSON.parse(JSON.stringify(v));
+  }
+  return out;
+}
+
 // The master switch as stored: '' (off) or one of claude | codex | antigravity, with an optional model per provider.
 function cleanMaster(input) {
   const provider = String(input?.provider ?? '').trim().toLowerCase();
@@ -183,6 +193,7 @@ export class SettingsStore {
       timeouts: cleanTimeouts(data.timeouts),
       connections: cleanConnections(data.connections),
       github: cleanGithub(data.github),
+      githubStatus: cleanGithubStatus(data.githubStatus),
       roadmap: cleanRoadmap(data.roadmap ?? DEFAULT_ROADMAP)
     };
     this.apply();
@@ -207,7 +218,7 @@ export class SettingsStore {
     try {
       mkdirSync(this.config.dataDir, { recursive: true });
       const tmp = `${this.file}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ sites: next.sites, keys: next.keys, passwordHash: next.passwordHash, passwordBase: next.passwordBase, master: next.master, timeouts: next.timeouts, connections: next.connections || [], github: next.github || cleanGithub(), roadmap: next.roadmap || [] }, null, 2) + '\n', { mode: 0o600 });
+      writeFileSync(tmp, JSON.stringify({ sites: next.sites, keys: next.keys, passwordHash: next.passwordHash, passwordBase: next.passwordBase, master: next.master, timeouts: next.timeouts, connections: next.connections || [], github: next.github || cleanGithub(), githubStatus: cleanGithubStatus(next.githubStatus), roadmap: next.roadmap || [] }, null, 2) + '\n', { mode: 0o600 });
       renameSync(tmp, this.file);
     } catch (error) {
       if (error instanceof StoreError) throw error;
@@ -375,6 +386,10 @@ export class SettingsStore {
   }
 
   githubSettings() { return { ...(this.state.github || cleanGithub()) }; }
+
+  /** Last GitHub push / pull / check / chat upload, kept so the admin page still shows them after a restart. */
+  githubStatus() { return cleanGithubStatus(this.state.githubStatus); }
+  setGithubStatus(status) { this.write({ ...this.state, sites: this.state.sites ?? this.sites(), githubStatus: cleanGithubStatus(status) }); }
 
   /** Saves GitHub sync settings. token: undefined keeps it, null/'' clears it. */
   setGithub(input) {
