@@ -76,7 +76,7 @@ function cleanGithub(raw = {}) {
     syncChats: Boolean(raw.syncChats),
     // Periodic jobs, in minutes: check GitHub for new commits and pull (0 = off), and push queued chat transcripts.
     pollMinutes: [0, 5, 15, 30, 60].includes(Number(raw.pollMinutes)) ? Number(raw.pollMinutes) : 15,
-    chatMinutes: [5, 15, 30, 60].includes(Number(raw.chatMinutes)) ? Number(raw.chatMinutes) : 15
+    chatMinutes: [5, 15, 30, 60].includes(Number(raw.chatMinutes)) ? Number(raw.chatMinutes) : 5
   };
 }
 

@@ -45,6 +45,7 @@ export class GitHubSync {
     // lastPush / lastPull / lastPoll / lastChats are kept in the store (remember()) so they survive a restart.
     this.status = { lastPush: null, lastPull: null, lastChats: null, lastError: '', unknownFolders: [], rejected: [], ...(store.githubStatus ? store.githubStatus() : {}) };
     this.chats = new Map();        // chat file path -> markdown (latest full transcript wins)
+    this.chatAssistants = new Map(); // chat file path -> assistants that answered in it, oldest first
     this.chatTimer = null;
     this.lastHead = '';            // branch head seen by the periodic check
     this.lastPollAt = 0;
@@ -106,19 +107,27 @@ export class GitHubSync {
   /**
    * Chat transcripts (only when "Also save chat transcripts" is on): one Markdown file per conversation under
    * chats/<YYYY-MM-DD>/<assistant>-<session>.md, rewritten with the full transcript each turn and committed in
-   * batches every `chatMinutes` (default 15). One-way: the server never reads chats back. Customer data, so off by default.
+   * batches every `chatMinutes` (default 5), or at once with "Push chats to GitHub". One-way: the server never reads chats back. Customer data, so off by default.
    */
   queueChat(entry) {
     if (!this.configured || !this.settings.syncChats) return;
     const day = String(entry.t || new Date().toISOString()).slice(0, 10);
-    const assistant = String(entry.assistant || entry.site || 'unknown').replace(/[^a-z0-9-_]/gi, '').slice(0, 64) || 'unknown';
+    const clean = (v) => String(v || '').replace(/[^a-z0-9-_]/gi, '').slice(0, 64);
+    // Named after the token the conversation came in on (e.g. ajphone), not the assistant that answered: AJPhone texts
+    // are routed between assistants mid-conversation and must stay one file (one phone number, one transcript).
+    const source = clean(entry.site) || clean(entry.assistant) || 'unknown';
+    const assistant = clean(entry.assistant) || source;
     const conversation = String(entry.sessionId ?? entry.conversation ?? entry.requestId).replace(/[^A-Za-z0-9-_]/g, '').slice(0, 64);
-    const path = `chats/${day}/${assistant}-${entry.channel || 'chat'}-${conversation}.md`;
+    const path = `chats/${day}/${source}-${entry.channel || 'chat'}-${conversation}.md`;
+    const answered = this.chatAssistants.get(path) || [];
+    if (!answered.includes(assistant)) answered.push(assistant);
+    this.chatAssistants.set(path, answered);
     const who = entry.visitor || 'Visitor';
     const lines = [
-      `# ${assistant} · ${entry.channel || 'chat'} · ${entry.sessionId != null ? `session ${entry.sessionId}` : conversation}`,
+      `# ${source} · ${entry.channel || 'chat'} · ${entry.sessionId != null ? `session ${entry.sessionId}` : conversation}`,
       '',
       `- Customer: ${who}`,
+      `- Answered by: ${answered.join(' → ')}`,
       `- Updated: ${entry.t || new Date().toISOString()}`,
       `- Model: ${entry.model || ''}${entry.routedFrom ? ` · routed from ${entry.routedFrom}` : ''}`,
       '',
@@ -130,10 +139,20 @@ export class GitHubSync {
       lines.push(`**${role}:**`, '', String(m.content || '').trim(), '');
     }
     this.chats.set(path, lines.join('\n'));
-    if (!this.chatTimer) this.chatTimer = setTimeout(() => { this.chatTimer = null; this.serial(() => this.pushChats()); }, (this.settings.chatMinutes || 15) * 60_000);
+    if (!this.chatTimer) this.chatTimer = setTimeout(() => { this.chatTimer = null; this.serial(() => this.pushChats()); }, (this.settings.chatMinutes || 5) * 60_000);
+  }
+
+  /** Sends waiting chat transcripts now instead of at the next timer ("Push chats to GitHub"). Returns files sent. */
+  async flushChats() {
+    clearTimeout(this.chatTimer);
+    this.chatTimer = null;
+    const before = this.status.lastChats?.at;
+    await this.serial(() => this.pushChats());
+    return this.status.lastChats && this.status.lastChats.at !== before ? this.status.lastChats.files : 0;
   }
 
   async pushChats() {
+    if (this.chatAssistants.size > 500) this.chatAssistants.clear();   // bounded; only used for the header line
     if (!this.chats.size) return;
     const batch = new Map(this.chats);
     this.chats.clear();

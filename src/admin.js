@@ -462,8 +462,19 @@ export function createAdmin({ config, store, stats, activity, fetchFn = fetch, r
     if (method === 'POST' && (path === '/admin/api/github/push-all' || path === '/admin/api/github/pull-all')) {
       if (!github || !github.configured) throw new AdminError('github_not_configured', 409);
       try {
-        const result = path.endsWith('push-all') ? await github.push([], 'push all from admin') : await github.pull([]);
+        const result = path.endsWith('push-all') ? await github.push([], 'push all from admin') : await github.pull([], 'manual');
         return send(res, 200, { ok: true, result, ...githubView(req.headers.host) });
+      } catch (error) {
+        github.status.lastError = String(error.message || error);
+        return send(res, 200, { ok: false, error: github.status.lastError, ...githubView(req.headers.host) });
+      }
+    }
+    // Chat transcripts waiting for their timer, sent now (assistants are not touched).
+    if (method === 'POST' && path === '/admin/api/github/push-chats') {
+      if (!github || !github.configured) throw new AdminError('github_not_configured', 409);
+      try {
+        const files = await github.flushChats();
+        return send(res, 200, { ok: true, files, ...githubView(req.headers.host) });
       } catch (error) {
         github.status.lastError = String(error.message || error);
         return send(res, 200, { ok: false, error: github.status.lastError, ...githubView(req.headers.host) });

@@ -872,13 +872,15 @@ function paintRail() {
 }
 
 function activityContent() {
-  // One row per conversation: requests of the same assistant + session are grouped (newest first), the newest one leads.
+  // One row per conversation: requests on the same token (site) + channel + session are grouped (newest first), the
+  // newest one leads. Not keyed by the answering assistant: AJPhone texts are routed between assistants (ajphone →
+  // ncllcagents, then → officespace) but are still one conversation with one phone number.
   const groups = []; const byKey = new Map();
   const kinds = [...new Set(activity.entries.map(kindOf))];
   if (activity.kind && !kinds.includes(activity.kind)) kinds.push(activity.kind);
   for (const e of activity.entries) {
     if (activity.kind && kindOf(e) !== activity.kind) continue;
-    const key = e.sessionId != null ? `${e.site}|${e.assistant || ''}|${e.channel || ''}|${e.sessionId}`
+    const key = e.sessionId != null ? `${e.site}|${e.channel || ''}|${e.sessionId}`
       : e.conversation ? `${e.site}|${e.channel || ''}|c:${e.conversation}` : e.requestId;
     let g = byKey.get(key);
     if (!g) { g = { key, e, items: [] }; byKey.set(key, g); groups.push(g); }
@@ -894,7 +896,9 @@ function activityContent() {
       const turns = items.filter((x) => x.transcript).reverse().flatMap((x) => x.transcript);
       withText = { ...withText, transcript: turns };
     }
-    const who = e.assistant && e.assistant !== e.site ? `${e.site} → ${e.assistant}` : (e.site || '—');
+    // Every assistant that answered in this conversation, newest first (e.g. "ajphone → officespace, ncllcagents").
+    const answered = [...new Set(items.map((x) => x.assistant).filter((a) => a && a !== e.site))];
+    const who = answered.length ? `${e.site} → ${answered.join(', ')}` : (e.site || '—');
     const expanded = openActivity.has(key);
     const row = h('tr', { class: bad ? 'bad' : '', title: e.error ? words(e.error) : null },
       h('td', null, clock(e.t)),
@@ -1039,7 +1043,7 @@ function githubView() {
   const colHead = (text) => h('div', { style: 'font-weight:700;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:4px 0 2px' }, text);
   const choose = (value, options) => { const sel = h('select', null, ...options.map(([v, t]) => h('option', { value: String(v) }, t))); sel.value = String(value); return sel; };
   const poll = choose(gh.pollMinutes ?? 15, [[0, 'Off'], [5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']]);
-  const chatEvery = choose(gh.chatMinutes ?? 15, [[5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']]);
+  const chatEvery = choose(gh.chatMinutes ?? 5, [[5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']]);
   const st = gh.status || {};
   const lastLine = (label, text) => h('p', { class: 'muted', style: 'margin:0 0 8px 22px;font-size:12px' }, `${label}: ${text}`);
   const lastPush = st.lastPush ? `${when(st.lastPush.at)} · ${st.lastPush.committed ? `commit ${st.lastPush.commit}, ${st.lastPush.files} file${st.lastPush.files === 1 ? '' : 's'}` : 'nothing to save'}` : 'never';
@@ -1086,7 +1090,8 @@ function githubView() {
     h('button', { type: 'submit' }, 'Save'));
   const actions = h('div', { class: 'row' },
     h('button', { type: 'button', onclick: () => run(async () => { const r = await api('/github/push-all', 'POST'); gh = r; if (!r.ok) throw new Error(r.error); }, 'Pushed') }, 'Push all to GitHub'),
-    h('button', { type: 'button', onclick: () => run(async () => { const r = await api('/github/pull-all', 'POST'); gh = r; if (!r.ok) throw new Error(r.error); }, 'Pulled') }, 'Pull all from GitHub'));
+    h('button', { type: 'button', onclick: () => run(async () => { const r = await api('/github/pull-all', 'POST'); gh = r; if (!r.ok) throw new Error(r.error); }, 'Pulled') }, 'Pull all from GitHub'),
+    gh.syncChats ? h('button', { type: 'button', title: 'Send chat transcripts waiting for the timer now', onclick: () => run(async () => { const r = await api('/github/push-chats', 'POST'); gh = r; if (!r.ok) throw new Error(r.error); notice = { kind: 'ok', text: r.files ? `Pushed ${r.files} chat transcript${r.files === 1 ? '' : 's'}` : 'No chat transcripts waiting' }; }) }, 'Push chats to GitHub') : null);
   const webhook = h('div', { class: 'acct' },
     field('Webhook URL (GitHub › repo Settings › Webhooks › Add: content type application/json, push events)', h('code', null, gh.webhookUrl)), copyButton(gh.webhookUrl),
     h('p', null, gh.webhookSet ? 'Webhook secret is set.' : 'No webhook secret yet.'),
