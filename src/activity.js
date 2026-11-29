@@ -1,6 +1,6 @@
 // Recent requests, newest last, kept only in memory (a restart clears it). Chat transcripts are bounded and
 // visible only through the authenticated admin API. Tokens, credentials and arbitrary request bodies are excluded.
-const FIELDS = ['t', 'requestId', 'method', 'route', 'status', 'ms', 'site', 'via', 'channel', 'sessionId', 'conversation', 'purpose', 'chars', 'assistant', 'routedFrom', 'provider', 'model', 'error', 'host', 'visitor'];
+const FIELDS = ['t', 'requestId', 'method', 'route', 'status', 'ms', 'site', 'via', 'channel', 'sessionId', 'conversation', 'conversationKey', 'sessionStart', 'purpose', 'chars', 'assistant', 'routedFrom', 'provider', 'model', 'error', 'host', 'visitor'];
 const TRANSCRIPT_ROLES = new Set(['user', 'assistant', 'tool']);
 
 function cleanTranscript(raw) {
@@ -33,6 +33,13 @@ export class ActivityLog {
   }
 
   clear() { this.items = []; }
+
+  /** Drops every entry of one routed conversation (admin "Delete session"). Returns how many were removed. */
+  removeConversation(site, conversationKey) {
+    const before = this.items.length;
+    this.items = this.items.filter((e) => !(e.site === site && e.conversationKey === conversationKey));
+    return before - this.items.length;
+  }
 
   /** Marks a request as running until `end` (a slow model call would otherwise show nothing until it finishes). Returns a handle. */
   start(base, note) {

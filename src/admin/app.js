@@ -818,8 +818,9 @@ let railEl = null;
 
 async function loadActivity() {
   try {
-    const d = await api('/activity' + (activity.problems ? '?problems=1' : ''));
+    const [d, ses] = await Promise.all([api('/activity' + (activity.problems ? '?problems=1' : '')), api('/sessions').catch(() => ({ sessions: [] }))]);
     activity.entries = d.entries || []; activity.since = d.since; activity.error = '';
+    activity.sessions = ses.sessions || [];
   } catch (e) { if (e.message !== 'signed out') activity.error = e.message; }
   activity.loaded = true;
   if (state) paintRail();
@@ -856,6 +857,21 @@ function transcriptView(entry) {
       : h('div', { class: 'empty' }, entry.error ? `No transcript captured · ${words(entry.error)}` : 'No transcript captured for this request.'));
 }
 
+/** Text-message session actions. Reset: next message starts fresh at the front desk, earlier messages are no longer
+ *  context. Delete: also forgets the session and removes its Activity rows (GitHub transcripts stay). */
+async function sessionAction(kind, site, key) {
+  if (kind === 'delete' && !confirm('Delete this session? Its routing, context and Activity rows are removed. GitHub transcripts are kept.')) return;
+  try { await api(`/sessions/${kind}`, 'POST', { site, key }); notice = { kind: 'ok', text: kind === 'reset' ? 'Session reset: the next message starts fresh.' : 'Session deleted.' }; }
+  catch (e) { if (e.message !== 'signed out') activity.error = e.message; }
+  await loadActivity();
+  if (typeof render === 'function') render();
+}
+const sessionButtons = (site, key) => [
+  h('button', { type: 'button', class: 'audit-toggle', title: 'Start fresh at the front desk; earlier messages are no longer used', onclick: () => sessionAction('reset', site, key) }, 'Reset'),
+  h('button', { type: 'button', class: 'audit-toggle danger', title: 'Forget this session and remove its Activity rows', onclick: () => sessionAction('delete', site, key) }, 'Delete')];
+// "line|customer" digits (see AJOps phone-ai conversationKey) → the customer's number for display.
+const sessionPeer = (key) => { const p = String(key).split('|').pop(); return p && /^\d{10,15}$/.test(p) ? '+' + p : key; };
+
 function activityRail() {
   if (!activity.loaded) loadActivity();
   ensureActivityTimer();
@@ -880,7 +896,8 @@ function activityContent() {
   if (activity.kind && !kinds.includes(activity.kind)) kinds.push(activity.kind);
   for (const e of activity.entries) {
     if (activity.kind && kindOf(e) !== activity.kind) continue;
-    const key = e.sessionId != null ? `${e.site}|${e.channel || ''}|${e.sessionId}`
+    // A new session (2 h quiet, Reset, Delete, "start over") starts a new row: sessionStart changes.
+    const key = e.sessionId != null ? `${e.site}|${e.channel || ''}|${e.sessionId}|${e.sessionStart || ''}`
       : e.conversation ? `${e.site}|${e.channel || ''}|c:${e.conversation}` : e.requestId;
     let g = byKey.get(key);
     if (!g) { g = { key, e, items: [] }; byKey.set(key, g); groups.push(g); }
@@ -912,7 +929,8 @@ function activityContent() {
       h('td', null, h('span', { class: 'pill ' + (e.running ? 'off' : bad ? 'bad' : 'on') }, e.running ? 'running…' : String(e.status))),
       h('td', null, took(e.ms)),
       h('td', { class: 'x' }, e.error ? words(e.error) + (e.host ? ` (${e.host})` : '') : (e.running ? '' : 'ok'), failed && !bad ? h('span', { class: 'meta' }, ` · ${failed} failed earlier`) : null,
-        withText ? h('button', { type: 'button', class: 'audit-toggle', onclick: () => { expanded ? openActivity.delete(key) : openActivity.add(key); paintRail(); } }, expanded ? 'Hide' : 'View conversation') : null));
+        withText ? h('button', { type: 'button', class: 'audit-toggle', onclick: () => { expanded ? openActivity.delete(key) : openActivity.add(key); paintRail(); } }, expanded ? 'Hide' : 'View conversation') : null,
+        e.conversationKey ? sessionButtons(e.site, e.conversationKey) : null));
     return expanded && withText ? [row, h('tr', { class: 'audit-row x' }, h('td', { colspan: 8 }, transcriptView(withText)))] : [row];
   });
   const last = activity.entries[0];
@@ -936,6 +954,15 @@ function activityContent() {
         kinds.map((k) => h('option', { value: k, selected: activity.kind === k || null }, k))),
       activity.since ? h('span', { class: 'meta' }, 'since server start ' + new Date(activity.since).toLocaleString()) : null),
     activity.error ? h('div', { class: 'notice err mt' }, activity.error) : null,
+    // Every live text-message session (kept on disk, so also those from before a restart), each with Reset / Delete.
+    (activity.sessions || []).length ? h('div', { class: 'tblwrap mt' }, h('table', { class: 'tbl' },
+      h('thead', null, h('tr', null, ['Open sessions', 'With', 'Started', 'Last message', ''].map((c) => h('th', null, c)))),
+      h('tbody', null, activity.sessions.map((x) => h('tr', null,
+        h('td', null, `${x.entryId} · ${sessionPeer(x.key)}`),
+        h('td', null, x.active || '—'),
+        h('td', null, x.sessionStart ? clock(new Date(x.sessionStart).toISOString()) : '—'),
+        h('td', null, clock(new Date(x.updatedAt).toISOString())),
+        h('td', { class: 'x' }, sessionButtons(x.entryId, x.key))))))) : null,
     rows.length
       ? h('div', { class: 'tblwrap mt' }, h('table', { class: 'tbl' },
           h('thead', null, h('tr', null, cols.map(([c, x]) => h('th', { class: x ? 'x' : null }, c)))),

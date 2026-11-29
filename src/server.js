@@ -123,7 +123,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
   store.onSitesChanged = (ids, reason) => { if (reason !== 'github') github.queuePush(ids, reason); };
   github.start();   // periodic GitHub check + pull (Settings › GitHub sync › Check GitHub every)
   const admin = config.adminUser
-    ? createAdmin({ config, store, stats, activity, fetchFn, readBody, github })
+    ? createAdmin({ config, store, stats, activity, convs, fetchFn, readBody, github })
     : null;
   return http.createServer(async (req, res) => {
     const id = randomUUID();
@@ -239,6 +239,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
             // Activity groups one chat into one row. Clients without a sessionId (e.g. aados) resend the full history each turn,
             // so their conversationId, else a hash of the first user message, stays the same for the whole chat.
             if (note.sessionId == null) note.conversation = conversationTag(context.conversationId, messages);
+            if (context.conversationKey) note.conversationKey = context.conversationKey;   // lets the admin End / Delete this session
             reply = context.conversationKey
               ? await routeChat({ entry: site, convs, key: context.conversationKey, messages, context, config, fetchFn, limiter: leadLimiter, log: (m) => console.info(`[routing] ${site.id} ${m}`) })
               : await runChat({ site, messages, context, config, fetchFn, limiter: leadLimiter });
@@ -247,6 +248,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
           stats.ok(site.id);
           status = 200;
           note.assistant = reply.assistant || site.id; note.routedFrom = reply.routed && reply.routed.from; note.provider = reply.provider; note.model = reply.model;
+          if (reply.sessionStart) note.sessionStart = reply.sessionStart;
           if (Array.isArray(note.transcript)) note.transcript.push({ role: 'assistant', content: reply.text });
           return json(res, status, {
             requestId: id, site: site.id,

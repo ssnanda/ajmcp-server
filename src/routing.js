@@ -7,12 +7,17 @@ import { join } from 'node:path';
 import { runChat } from './chat.js';
 
 export const MAX_HOPS = 4;                       // transfers per conversation before further ones are ignored
-export const IDLE_RESET_MS = 24 * 60 * 60 * 1000; // a quiet conversation starts again at the front desk
+// A conversation quiet this long starts a NEW SESSION: back at the front desk, and none of its earlier messages are used
+// as context. Old transcripts must never leak into a new session (e.g. a tour discussed yesterday).
+export const IDLE_RESET_MS = 2 * 60 * 60 * 1000;
 const MAX_CONVERSATIONS = 5000;
 export const KEY_RE = /^[A-Za-z0-9:|+._-]{4,80}$/;
 const RESET_RE = /^\s*(menu|main menu|start over|restart)\s*[.!]*\s*$/i;
 
-/** Durable per-conversation state in DATA_DIR/conversations.json (atomic writes, bounded size, 24h idle expiry). */
+/**
+ * Durable per-conversation state in DATA_DIR/conversations.json (atomic writes, bounded size, 2 h idle expiry).
+ * A record is one SESSION: { active, hops, transfers, sessionStart (ms), fresh (drop unstamped history once) }.
+ */
 export class ConversationStore {
   constructor(dataDir, now = () => Date.now()) {
     this.file = dataDir ? join(dataDir, 'conversations.json') : '';
@@ -36,6 +41,30 @@ export class ConversationStore {
     if (!record) return null;
     if (this.now() - record.updatedAt > IDLE_RESET_MS) { this.map.delete(ConversationStore.id(entryId, key)); return null; }
     return record;
+  }
+
+  /** All live sessions (admin): [{ entryId, key, active, sessionStart, updatedAt }]. */
+  list() {
+    const out = [];
+    for (const [id, r] of this.map) {
+      if (this.now() - r.updatedAt > IDLE_RESET_MS) continue;
+      const cut = id.indexOf('|');
+      out.push({ entryId: id.slice(0, cut), key: id.slice(cut + 1), active: r.active, sessionStart: r.sessionStart || null, updatedAt: r.updatedAt });
+    }
+    return out;
+  }
+
+  /** End a session: the next message starts fresh at the front desk with no earlier context. Transcripts are kept. */
+  end(entryId, key) {
+    this.map.set(ConversationStore.id(entryId, key), { active: entryId, hops: 0, transfers: [], sessionStart: this.now(), fresh: true, updatedAt: this.now() });
+    this.schedule();
+  }
+
+  /** Delete a session outright (its routing and context). Returns true when one existed. */
+  remove(entryId, key) {
+    const had = this.map.delete(ConversationStore.id(entryId, key));
+    this.schedule();
+    return had;
   }
 
   set(entryId, key, record) {
@@ -77,9 +106,23 @@ const routingFor = (config, site, arrivedFrom) => ({
  */
 export async function routeChat({ entry, convs, key, messages, context, config, fetchFn, limiter, log = () => {} }) {
   const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
-  const previous = convs.get(entry.id, key);
-  let state = previous ? { ...previous, transfers: [...(previous.transfers || [])] } : { active: entry.id, hops: 0, transfers: [] };
-  if (RESET_RE.test(lastUser)) { state = { active: entry.id, hops: 0, transfers: [] }; log('reset_to_front_desk'); }
+  const now = convs.now();
+  const previous = convs.get(entry.id, key);   // null after 2 h quiet or a Delete: a new session
+  let state = previous ? { ...previous, transfers: [...(previous.transfers || [])] } : { active: entry.id, hops: 0, transfers: [], sessionStart: now, fresh: true };
+  if (RESET_RE.test(lastUser)) { state = { active: entry.id, hops: 0, transfers: [], sessionStart: now, fresh: true }; log('reset_to_front_desk'); }
+
+  // Only this session's messages are context. History items stamped with `at` (ISO, sent by AJOps) count when they are
+  // newer than the session start (a brand-new session: newer than the idle window); unstamped items are dropped for a
+  // fresh session (new, ended, or reset) and kept otherwise. The current message is always kept.
+  const history = messages.slice(0, -1);
+  const cutoff = previous && !state.fresh ? (state.sessionStart || 0) : (previous ? state.sessionStart : now - IDLE_RESET_MS);
+  const kept = history.filter((m) => {
+    const at = m && m.at ? Date.parse(m.at) : NaN;
+    return Number.isFinite(at) ? at >= cutoff : !state.fresh;
+  });
+  if (kept.length !== history.length) log(`history_cut:${history.length - kept.length}`);
+  messages = [...kept, messages[messages.length - 1]];
+  state.fresh = false;
 
   let active = usable(config, state.active);
   if (!active) { active = entry; state.active = entry.id; log('active_unavailable_reset'); }
@@ -109,5 +152,5 @@ export async function routeChat({ entry, convs, key, messages, context, config, 
   }
   convs.set(entry.id, key, state);
   const { transfer, ...answer } = result;
-  return { ...answer, assistant: active.id, ...(routed ? { routed } : {}) };
+  return { ...answer, assistant: active.id, sessionStart: state.sessionStart || null, ...(routed ? { routed } : {}) };
 }

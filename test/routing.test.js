@@ -113,13 +113,50 @@ test('an assistant removed later resets the conversation to the front desk', asy
   assert.equal((await ask('hello')).assistant, 'front');
 });
 
-test('a conversation idle for over 24 hours starts again at the front desk', async () => {
+test('a conversation idle for over 2 hours starts a new session at the front desk', async () => {
   const { ask, convs } = setup(script);
   let now = Date.now();
   convs.now = () => now;
   await ask('I need a registered agent');
-  now += 25 * 3600_000;
+  now += 3 * 3600_000;
   assert.equal((await ask('hello')).assistant, 'front');
+});
+
+// History as AJOps sends it: earlier texts, each stamped with when it was sent, then the current one.
+const withHistory = (convs, config, fetchFn, items, text, key = '704|705') => routeChat({ entry: config.sites[0], convs, key, messages: [...items, { role: 'user', content: text }], context: { channel: 'sms', handoff: true }, config, fetchFn });
+
+test('a new session never uses old texts as context; the same session keeps its own', async () => {
+  const { config, convs } = setup(script);
+  const inputs = [];
+  const fetchFn = async (url, opts) => { const body = JSON.parse(opts.body); inputs.push(body.input.map((m) => m.content)); return { ok: true, json: async () => ({ output_text: 'ok' }) }; };
+  let now = Date.now();
+  convs.now = () => now;
+  const old = [{ role: 'user', content: 'Tuesday tour?', at: new Date(now - 26 * 3600_000).toISOString() }, { role: 'assistant', content: 'Booked Tuesday', at: new Date(now - 26 * 3600_000).toISOString() }];
+  await withHistory(convs, config, fetchFn, old, 'Hey');
+  assert.deepEqual(inputs.at(-1), ['Hey'], 'yesterday is not context for a new session');
+  now += 60_000;
+  const recent = [{ role: 'user', content: 'Hey', at: new Date(now - 60_000).toISOString() }, { role: 'assistant', content: 'ok', at: new Date(now - 50_000).toISOString() }];
+  await withHistory(convs, config, fetchFn, [...old, ...recent], 'Noah');
+  assert.deepEqual(inputs.at(-1), ['Hey', 'ok', 'Noah'], 'this session\'s own messages stay');
+});
+
+test('Reset drops earlier context and returns to the front desk; Delete forgets the session', async () => {
+  const { config, convs, ask } = setup(script);
+  const inputs = [];
+  const fetchFn = async (url, opts) => { const body = JSON.parse(opts.body); inputs.push(body.input.map((m) => m.content)); return { ok: true, json: async () => ({ output_text: 'ok' }) }; };
+  let now = Date.now();
+  convs.now = () => now;
+  assert.equal((await ask('I need a registered agent')).assistant, 'nc');
+  now += 60_000;
+  convs.end('front', '704|705');
+  now += 60_000;
+  const before = [{ role: 'user', content: 'I need a registered agent', at: new Date(now - 120_000).toISOString() }];
+  const out = await withHistory(convs, config, fetchFn, before, 'Hello again');
+  assert.equal(out.assistant, 'front');
+  assert.deepEqual(inputs.at(-1), ['Hello again']);
+  assert.equal(convs.list().length, 1);
+  assert.equal(convs.remove('front', '704|705'), true);
+  assert.equal(convs.list().length, 0);
 });
 
 test('a failure on the new assistant leaves the customer on the one that asked', async () => {

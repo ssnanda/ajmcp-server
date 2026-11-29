@@ -81,7 +81,7 @@ function readCookie(req, name) {
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export function createAdmin({ config, store, stats, activity, fetchFn = fetch, readBody, github = null }) {
+export function createAdmin({ config, store, stats, activity, convs = null, fetchFn = fetch, readBody, github = null }) {
   const freebuff = new FreebuffTerminal(config);
   // Sessions survive restarts and deploys: they are kept (hashed) in DATA_DIR/sessions.json. Each one is
   // tied to the current admin password, so a password change or --reset-admin signs everything out.
@@ -299,6 +299,19 @@ export function createAdmin({ config, store, stats, activity, fetchFn = fetch, r
       const body = await readBody(req, 4096); freebuff.resize(body?.cols, body?.rows); return send(res, 200, { ok: true });
     }
     if (method === 'POST' && path === '/admin/api/freebuff/stop') { freebuff.stop(); return send(res, 200, { ok: true }); }
+    // Text-message sessions (routing + context), kept on disk across restarts. Reset = the next message starts fresh at the
+    // front desk with no earlier context; Delete = also forget the session and its Activity rows. GitHub transcripts stay.
+    if (method === 'GET' && path === '/admin/api/sessions') return send(res, 200, { sessions: convs ? convs.list().sort((a, b) => b.updatedAt - a.updatedAt) : [] });
+    if (method === 'POST' && (path === '/admin/api/sessions/reset' || path === '/admin/api/sessions/delete')) {
+      if (!convs) throw new AdminError('sessions_unavailable', 503);
+      const body = (await readBody(req, 4096)) || {};
+      const site = String(body.site || ''); const key = String(body.key || '');
+      if (!/^[a-z0-9][a-z0-9-_]{1,63}$/.test(site) || !/^[A-Za-z0-9:|+._-]{4,80}$/.test(key)) throw new AdminError('invalid_session', 400);
+      if (path.endsWith('/reset')) { convs.end(site, key); return send(res, 200, { ok: true }); }
+      const removed = convs.remove(site, key);
+      const rows = activity ? activity.removeConversation(site, key) : 0;
+      return send(res, 200, { ok: true, removed, rows });
+    }
     if (method === 'DELETE' && path === '/admin/api/activity') { if (activity) activity.clear(); return send(res, 200, { ok: true }); }
     if (method === 'GET' && path === '/admin/api/activity') {
       const query = new URL(req.url || '/', 'http://localhost').searchParams;
