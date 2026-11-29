@@ -20,6 +20,25 @@ The API uses the provider/model/system prompt configured for that site in `sites
 
 Supported API providers are OpenAI (`openai`), Anthropic (`anthropic`), and NVIDIA NIM (`nvidia`). NVIDIA uses a fixed hosted endpoint and an admin- or environment-managed API key; callers cannot supply provider URLs or credentials.
 
+## Pre-AI spam and abuse filter
+
+Every `POST /v1/ajcore/reply` message (website chat and SMS, all assistants) is checked by `src/filter.js` before routing
+or any AI call, with deterministic rules only. Spam needs at least two distinct signals; one keyword is never enough.
+Emergencies, bare STOP/HELP words, requests for a person and allowlisted senders always pass.
+
+- Filtered or clarified replies carry `"filtered": { "action": "clarify" | "filter", "kind", "reason" }`. `reply` is the
+  fixed clarification text, the optional rejection text, or `""`. No AI call was made, so there is no lead and no handoff.
+  The caller must not alert staff or create a lead for `action: "filter"`.
+- An assistant may add `<abuse>reason</abuse>` to a reply (stripped before it is returned). AJMCP suspends the
+  conversation on a repeat flag, or when a rule agrees.
+- `POST /v1/filter/check` (site token): body like `/v1/ajcore/reply` (`message`, `channel`, `sessionId`,
+  `conversationKey`, `visitor`). Returns a read-only verdict `{ action, kind, reason }`: no AI, nothing recorded. AJOps
+  uses it to skip the staff alert for spam chats.
+- `POST /v1/filter/status` (site token): `{ status: "restore" | "spam", channel, sessionId, conversationKey }` for one of
+  the site's own conversations ("Not spam" / mark as spam).
+- Admin: `GET /admin/api/spam`, `PUT /admin/api/spam/settings`, `POST /admin/api/spam/status|delete|stats/reset`
+  (Settings › Spam filter). State lives in `DATA_DIR/filter.json`.
+
 ## Admin-only APIs (separate admin token)
 
 - `GET /v1/admin/tools` — installed `codex` and `claude` CLI versions

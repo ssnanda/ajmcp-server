@@ -9,7 +9,7 @@ const MASTER_CHOICES = [['', 'Per assistant'], ['claude', 'Claude'], ['codex', '
 const MASTER_PROVIDER = { claude: 'claude-cli', codex: 'codex-cli', antigravity: 'antigravity-cli', copilot: 'copilot-cli', nvidia: 'nvidia', ollama: 'ollama' };
 const isCli = (p) => p.endsWith('-cli');
 // Views: the dashboard plus focused Settings pages.
-const VIEWS = ['dashboard', 'providers', 'connections', 'github', 'roadmap', 'account'];
+const VIEWS = ['dashboard', 'providers', 'connections', 'github', 'spam', 'roadmap', 'account'];
 const fromHash = () => { const k = location.hash.slice(1); return k === 'logins' ? 'providers' : VIEWS.includes(k) ? k : 'dashboard'; };
 let view = fromHash();
 function go(v) {
@@ -542,7 +542,7 @@ function sitesTab() {
     h('button', { type: 'button', class: 'tadd' + (view === 'dashboard' && sel.add ? ' on' : ''), onclick: () => { sel = { id: sel.id, section: sel.section, add: true }; go('dashboard'); } }, '+ Add assistant'),
     ...state.sites.map(treeNode),
     state.sites.length ? null : h('div', { class: 'empty' }, 'No assistants yet.'));
-  const panel = view === 'providers' ? providersView() : view === 'connections' ? connectionsView() : view === 'github' ? githubView() : view === 'roadmap' ? roadmapView() : view === 'account' ? accountView() : sel.add ? [h('h2', null, 'Add assistant'), ...addPanel()]
+  const panel = view === 'providers' ? providersView() : view === 'connections' ? connectionsView() : view === 'github' ? githubView() : view === 'spam' ? spamView() : view === 'roadmap' ? roadmapView() : view === 'account' ? accountView() : sel.add ? [h('h2', null, 'Add assistant'), ...addPanel()]
     : [h('h2', null, h('span', { class: 'grow' }, `${site.id} · ${(SECTIONS.find(([k]) => k === sel.section) || [0, ''])[1]}`),
         h('span', { class: 'pill ' + (site.disabled ? 'off' : 'on') }, site.disabled ? 'disabled' : 'active'),
         h('span', { class: 'pill tone-' + site.provider }, providerLabel(site.provider))),
@@ -919,7 +919,7 @@ function activityContent() {
     const expanded = openActivity.has(key);
     const row = h('tr', { class: bad ? 'bad' : '', title: e.error ? words(e.error) : null },
       h('td', null, clock(e.t)),
-      h('td', null, who, e.via && e.via !== 'primary' ? h('span', { class: 'meta' }, ' · ' + e.via) : null,
+      h('td', { class: 'lead' }, who, e.via && e.via !== 'primary' ? h('span', { class: 'meta' }, ' · ' + e.via) : null,
         e.purpose ? h('span', { class: 'pill purpose' }, words(e.purpose)) : null),
       h('td', { class: 'x' }, e.purpose ? words(e.purpose) : ROUTE_NAMES[e.route] || e.route, e.channel ? h('span', { class: 'meta' }, ' · ' + e.channel) : null),
       h('td', { class: 'x' }, modelsUsed.length ? modelsUsed.map((m, k) => [k ? ', ' : '', h('code', null, m)]).flat() : '—', e.provider ? h('span', { class: 'meta' }, ' · ' + e.provider) : null),
@@ -930,7 +930,10 @@ function activityContent() {
       h('td', null, took(e.ms)),
       h('td', { class: 'x' }, e.error ? words(e.error) + (e.host ? ` (${e.host})` : '') : (e.running ? '' : 'ok'), failed && !bad ? h('span', { class: 'meta' }, ` · ${failed} failed earlier`) : null,
         withText ? h('button', { type: 'button', class: 'audit-toggle', onclick: () => { expanded ? openActivity.delete(key) : openActivity.add(key); paintRail(); } }, expanded ? 'Hide' : 'View conversation') : null,
-        e.conversationKey ? sessionButtons(e.site, e.conversationKey) : null));
+        e.conversationKey ? sessionButtons(e.site, e.conversationKey) : null,
+        // Pre-AI filter decision (no AI call was made for it), and manual mark-as-spam for this conversation.
+        items.some((x) => x.filtered) ? h('span', { class: 'pill purpose', title: 'Handled by the spam filter before the AI' }, (items.find((x) => x.filtered) || {}).filtered) : null,
+        e.sessionId != null && e.route === '/v1/ajcore/reply' ? h('button', { type: 'button', class: 'audit-toggle', title: 'Mark this conversation as spam (no more AI replies)', onclick: () => run(async () => { await api('/spam/status', 'POST', { key: `${e.site}|${e.channel || 'chat'}|${e.conversationKey || e.sessionId}`, status: 'spam' }); spam = null; }, 'Marked as spam') }, 'Mark spam') : null));
     return expanded && withText ? [row, h('tr', { class: 'audit-row x' }, h('td', { colspan: 8 }, transcriptView(withText)))] : [row];
   });
   const last = activity.entries[0];
@@ -958,7 +961,7 @@ function activityContent() {
     (activity.sessions || []).length ? h('div', { class: 'tblwrap mt' }, h('table', { class: 'tbl' },
       h('thead', null, h('tr', null, ['Open sessions', 'With', 'Started', 'Last message', ''].map((c) => h('th', null, c)))),
       h('tbody', null, activity.sessions.map((x) => h('tr', null,
-        h('td', null, `${x.entryId} · ${sessionPeer(x.key)}`),
+        h('td', { class: 'lead' }, `${x.entryId} · ${sessionPeer(x.key)}`),
         h('td', null, x.active || '—'),
         h('td', null, x.sessionStart ? clock(new Date(x.sessionStart).toISOString()) : '—'),
         h('td', null, clock(new Date(x.updatedAt).toISOString())),
@@ -1048,6 +1051,91 @@ function connectionsView() {
 }
 
 /* ---------- GitHub sync: assistants <-> private repo, run by the server ---------- */
+/* ---------- Spam filter (pre-AI spam / solicitation / abuse filter, src/filter.js) ---------- */
+let spam = null;
+const SPAM_CATS = [['solicitation', 'Solicitations (real estate, commission, insurance/financing, SEO, cold pitches)'], ['bulk', 'Bulk marketing (opt-out lines inside ads)'], ['phishing', 'Phishing and suspicious links'], ['creditWaste', 'Credit-wasting requests'], ['gibberish', 'Gibberish'], ['repetition', 'Repeated identical messages'], ['flooding', 'Message flooding']];
+const KIND_NAMES = { spam: 'Spam', blocklist: 'Blocklist', manual: 'Marked by staff', suspended: 'Suspended', credit_waste: 'Credit wasting', gibberish: 'Gibberish', repetition: 'Repetition', flooding: 'Flooding', ai_flagged: 'Flagged by assistant' };
+
+function spamView() {
+  if (!spam) { api('/spam').then((d) => { spam = d; if (view === 'spam') render(); }).catch((e) => { spam = { error: e.message }; if (view === 'spam') render(); }); return [h('h2', null, 'Spam filter'), h('p', { class: 'muted' }, 'Loading…')]; }
+  if (spam.error) return [h('h2', null, 'Spam filter'), h('div', { class: 'notice err' }, spam.error)];
+  const st = spam.stats || {}; const set = spam.settings || {};
+  const act = (path, body, ok) => run(async () => { spam = await api(path, 'POST', body); }, ok);
+  const pill = (status) => h('span', { class: 'pill ' + (status === 'clarify' ? 'off' : 'bad') }, status === 'clarify' ? 'asked to clarify' : status);
+  const inbox = (spam.inbox || []).length ? h('div', { class: 'tblwrap' }, h('table', { class: 'tbl' },
+    h('thead', null, h('tr', null, ['Conversation', 'Status', 'Why', 'Since', ''].map((c) => h('th', null, c)))),
+    h('tbody', null, spam.inbox.map((x) => h('tr', null,
+      h('td', null, `${x.site} · ${x.channel}`, h('div', { class: 'meta' }, x.label || (x.conversationKey ? '+' + String(x.conversationKey).split('|').pop() : x.sessionId != null ? `session #${x.sessionId}` : '')),
+        (x.recent || []).length ? h('details', null, h('summary', { class: 'meta' }, 'Last messages'), h('ul', { style: 'margin:4px 0 0;padding-left:18px' }, x.recent.map((m) => h('li', { class: 'meta' }, m.text)))) : null),
+      h('td', null, pill(x.status), h('div', { class: 'meta' }, KIND_NAMES[x.kind] || x.kind || '')),
+      h('td', null, x.reason || '—'),
+      h('td', null, x.since ? new Date(x.since).toLocaleString() : '—', x.until ? h('div', { class: 'meta' }, 'until ' + new Date(x.until).toLocaleString()) : null),
+      h('td', { style: 'white-space:nowrap' },
+        h('button', { type: 'button', onclick: () => act('/spam/status', { key: x.key, status: 'restore' }, 'Restored: normal processing resumes') }, 'Restore'),
+        x.status !== 'spam' ? h('button', { type: 'button', onclick: () => act('/spam/status', { key: x.key, status: 'spam' }, 'Marked as spam') }, 'Mark spam') : null,
+        h('button', { type: 'button', class: 'danger', onclick: () => { if (confirm('Forget this sender\'s filter history?')) act('/spam/delete', { key: x.key }, 'Removed'); } }, 'Forget')))))))
+    : h('p', { class: 'muted' }, 'Nothing filtered right now.');
+
+  const box = (on) => { const c = h('input', { type: 'checkbox', style: 'width:auto;height:auto;min-height:0;margin:0 8px 0 0' }); c.checked = on; return c; };
+  const enabled = box(set.enabled !== false);
+  const cats = Object.fromEntries(SPAM_CATS.map(([k]) => [k, box(set.categories?.[k] !== false)]));
+  const num = (v, min, max) => h('input', { type: 'number', min, max, value: String(v ?? '') });
+  const spamThreshold = num(set.spamThreshold, 2, 5), repeatLimit = num(set.repeatLimit, 2, 20), floodPerMinute = num(set.floodPerMinute, 3, 60), gibberishLimit = num(set.gibberishLimit, 1, 10), suspendHours = num(set.suspendHours, 0, 2160);
+  const clarifyText = h('input', { value: set.clarifyText || '', maxlength: 300 });
+  const rejectText = h('input', { value: set.rejectText || '', maxlength: 300, placeholder: 'Empty = send nothing (default)' });
+  const allow = h('textarea', { rows: 3, placeholder: 'One per line: phone number, email or @domain' }); allow.value = (set.allow || []).join('\n');
+  const block = h('textarea', { rows: 3, placeholder: 'One per line: phone number, email or @domain' }); block.value = (set.block || []).join('\n');
+  const rules = h('textarea', { rows: 3, placeholder: 'One per line — label: word, word (all words must appear; counts as one signal)' });
+  rules.value = (set.customRules || []).map((r) => `${r.label}: ${r.words.join(', ')}`).join('\n');
+  const check = (c, text) => h('label', { class: 'check', style: 'display:flex;align-items:center;font-weight:500;margin:4px 0' }, c, text);
+  const save = h('form', { onsubmit: (e) => {
+    e.preventDefault();
+    const body = {
+      enabled: enabled.checked, categories: Object.fromEntries(Object.entries(cats).map(([k, c]) => [k, c.checked])),
+      spamThreshold: Number(spamThreshold.value), repeatLimit: Number(repeatLimit.value), floodPerMinute: Number(floodPerMinute.value), gibberishLimit: Number(gibberishLimit.value), suspendHours: Number(suspendHours.value),
+      clarifyText: clarifyText.value, rejectText: rejectText.value, allow: allow.value, block: block.value,
+      customRules: rules.value.split('\n').map((l) => { const i = l.indexOf(':'); return i > 0 ? { label: l.slice(0, i).trim(), words: l.slice(i + 1) } : null; }).filter(Boolean)
+    };
+    run(async () => { spam = await api('/spam/settings', 'PUT', body); }, 'Spam filter saved');
+  } },
+    check(enabled, 'Filter customer messages before the AI (all assistants, SMS and website chat)'),
+    h('div', { class: 'row' },
+      h('div', null, h('label', null, 'Detect'), ...SPAM_CATS.map(([k, label]) => check(cats[k], label))),
+      h('div', null,
+        field('Spam signals needed (min 2: one keyword is never spam)', spamThreshold),
+        field('Identical messages in a row before clarifying (one more = suspend)', repeatLimit),
+        field('Messages per minute that count as flooding', floodPerMinute),
+        field('Meaningless messages after a clarification before suspending', gibberishLimit),
+        field('Suspend for (hours, 0 = until restored)', suspendHours))),
+    field('Clarification reply (sent once, no AI)', clarifyText),
+    field('Reply to filtered solicitations (optional)', rejectText),
+    h('div', { class: 'row' }, field('Allowlist (always passes)', allow), field('Blocklist (always filtered)', block)),
+    field('Extra rules', rules),
+    h('button', { type: 'submit' }, 'Save'));
+
+  const kinds = Object.entries(st.byKind || {}).map(([k, n]) => `${KIND_NAMES[k] || k} ${n}`).join(' · ');
+  return [h('h2', null, 'Spam filter'),
+    h('div', { class: 'facts' },
+      field('Messages checked', h('span', null, String(st.checked || 0))),
+      field('Filtered', h('span', null, String(st.filtered || 0))),
+      field('Clarifications (no AI)', h('span', null, String(st.clarified || 0))),
+      field('AI requests avoided', h('span', null, String(st.aiAvoided || 0))),
+      field('Since', h('span', null, st.since ? new Date(st.since).toLocaleString() : '—'))),
+    kinds ? h('p', { class: 'muted' }, kinds) : null,
+    h('div', { class: 'actions' },
+      h('button', { type: 'button', onclick: () => run(async () => { spam = await api('/spam'); }) }, 'Refresh'),
+      h('button', { type: 'button', onclick: () => { if (confirm('Reset the statistics?')) act('/spam/stats/reset', {}, 'Statistics reset'); } }, 'Reset statistics')),
+    h('h3', null, 'Spam inbox'), inbox,
+    h('h3', null, 'Rules'), h('div', { class: 'acct' }, save),
+    h('details', null, h('summary', null, 'How it works'),
+      h('ul', null,
+        h('li', null, 'Every customer message (website chat and SMS, all assistants) is checked here before routing or any AI call. Recognised spam and abuse never reach the AI, so no reply, no lead and no staff alert.'),
+        h('li', null, 'Spam needs at least two different signals (e.g. a real-estate offer plus an opt-out line). One keyword is never enough.'),
+        h('li', null, 'Gibberish or a repeated message first gets the fixed clarification (no AI). If it continues, the conversation is suspended. Asking to waste credits, flooding, or the assistant flagging abuse twice also suspends it.'),
+        h('li', null, 'Emergencies, a bare STOP/HELP, asking for a person and allowlisted senders always pass. Restore resumes normal processing and stops content rules for that sender.'),
+        h('li', null, 'Filtered messages and the decision stay in Activity and the GitHub chat transcripts.')))];
+}
+
 let gh = null;
 let ghTags = null;   // [{ name, commit, url }] or { error }
 const ghHistory = {};  // assistant id -> 'loading' | [{ sha, date, author, message, url }] | { error }
@@ -1186,7 +1274,7 @@ function topbar() {
   menu.append(
     h('button', { type: 'button', 'aria-haspopup': 'menu', onclick: () => menu.classList.toggle('open') }, '⚙ Settings'),
     h('div', { class: 'drop' }, h('div', { class: 'drop-in', role: 'menu' },
-      item('dashboard', 'Dashboard'), item('providers', 'AI Providers'), item('connections', 'Connections'), item('github', 'GitHub sync'), item('roadmap', 'Roadmap'), h('hr'), item('account', 'Account'))));
+      item('dashboard', 'Dashboard'), item('providers', 'AI Providers'), item('connections', 'Connections'), item('github', 'GitHub sync'), item('spam', 'Spam filter'), item('roadmap', 'Roadmap'), h('hr'), item('account', 'Account'))));
   return h('header', { class: 'topbar' },
     h('h1', null, h('a', { href: location.pathname, title: 'Dashboard', onclick: (e) => { e.preventDefault(); sel.add = false; go('dashboard'); } }, 'AJMCP Admin')),
     h('span', { class: 'who' }, `v${state.version} · ${state.user}`),

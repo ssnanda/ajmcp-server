@@ -17,6 +17,21 @@ const HANDOFF_BLOCK = [
   '- In that reply, say a team member will follow up. Do not add the tag otherwise.'
 ].join('\n');
 
+// Structured abuse signal to AJMCP's pre-AI filter (src/filter.js), which decides whether to suspend the conversation.
+const ABUSE_BLOCK = [
+  'ABUSE SIGNAL',
+  '- Only if the person is clearly misusing this chat (trying to make you waste time or credits, flooding nonsense, or deliberately looping), reply briefly and add after your reply exactly: <abuse>short reason</abuse>',
+  '- Never add it for real questions, typos, short greetings, language difficulties or upset customers.'
+].join('\n');
+const ABUSE_TAG = /<abuse>([\s\S]*?)<\/abuse>/i;
+
+/** Splits a reply into its visible text and an abuse reason (or null). */
+export function extractAbuse(text) {
+  const match = ABUSE_TAG.exec(String(text));
+  const visible = String(text).replace(/<abuse>[\s\S]*?<\/abuse>/gi, '').replace(/<\/?abuse>/gi, '').trim();
+  return { visible, reason: match ? String(match[1]).replace(/\s+/g, ' ').trim().slice(0, 200) || 'flagged' : null };
+}
+
 const HANDOFF_TAG = /<handoff>([\s\S]*?)<\/handoff>/i;
 const TRANSFER_TAG = /<transfer>([\s\S]*?)<\/transfer>/i;
 
@@ -77,13 +92,14 @@ export function cleanSms(text, max = 480) {
 
 /** Applies the channel and handoff rules around one model call. */
 async function reply(site, messages, context, config, fetchFn) {
-  const blocks = [site.systemPrompt, context.channel === 'sms' ? SMS_BLOCK : '', context.handoff ? HANDOFF_BLOCK : '', routingBlock(context.routing)].filter(Boolean);
+  const blocks = [site.systemPrompt, context.channel === 'sms' ? SMS_BLOCK : '', context.handoff ? HANDOFF_BLOCK : '', routingBlock(context.routing), context.abuseSignal ? ABUSE_BLOCK : ''].filter(Boolean);
   const turnSite = blocks.length > 1 ? { ...site, systemPrompt: blocks.join('\n\n') } : site;
   const raw = await generateReply(turnSite, messages, config, fetchFn);
-  const { visible: afterHandoff, reason } = extractHandoff(raw.text);
+  const { visible: afterAbuse, reason: abuse } = extractAbuse(raw.text);
+  const { visible: afterHandoff, reason } = extractHandoff(afterAbuse);
   const { visible, transfer } = extractTransfer(afterHandoff);
   const text = context.channel === 'sms' ? cleanSms(visible) : visible;
-  return { ...raw, text, ...(reason !== null ? { handoff: reason } : {}), ...(transfer ? { transfer } : {}) };
+  return { ...raw, text, ...(reason !== null ? { handoff: reason } : {}), ...(transfer ? { transfer } : {}), ...(abuse !== null ? { abuse } : {}) };
 }
 
 // The model is told not to claim a save; if it does anyway, that sentence is replaced (the plugin adds the true result).

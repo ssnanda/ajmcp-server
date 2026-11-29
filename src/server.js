@@ -17,6 +17,7 @@ import { handleSiteApi } from './siteapi.js';
 import { runAssistantTurn } from './assistant.js';
 import { SettingsStore } from './store.js';
 import { ActivityLog } from './activity.js';
+import { SpamFilter } from './filter.js';
 
 function json(res, status, data, requestId) {
   if (res.headersSent) return;
@@ -89,6 +90,20 @@ function conversationTag(conversationId, messages) {
 /** Facts the plugin passes along with a chat message; all optional, all length-limited. */
 const channelIsSms = (body) => body.channel === 'sms';
 
+/** Who the filter tracks: one conversation per site + channel + (SMS conversation key | chat session). */
+function filterMeta(site, body) {
+  const v = body.visitor && typeof body.visitor === 'object' ? body.visitor : {};
+  const label = [v.name, v.email, v.phone].filter((x) => typeof x === 'string' && x.trim()).join(' · ');
+  return {
+    site: site.id,
+    channel: body.channel === 'sms' ? 'sms' : 'chat',
+    conversationKey: body.channel === 'sms' && KEY_RE.test(String(body.conversationKey || '')) ? String(body.conversationKey) : '',
+    sessionId: Number.isSafeInteger(body.sessionId) ? body.sessionId : null,
+    label
+  };
+}
+const filterSender = (body) => { const v = body.visitor && typeof body.visitor === 'object' ? body.visitor : {}; return { phone: String(v.phone || ''), email: String(v.email || '') }; };
+
 function chatContext(body, sessionId) {
   const text = (value, max) => (typeof value === 'string' ? value.replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, max) : '');
   const page = text(body.page, 300);
@@ -116,6 +131,9 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
   const leadLimiter = new LeadLimiter();
   const convs = new ConversationStore(config.dataDir);
   convs.load();
+  // Pre-AI spam / solicitation / abuse filter (src/filter.js): every customer message passes through it first.
+  const filter = new SpamFilter(config.dataDir);
+  filter.load();
   // The admin UI exists only when ADMIN_USER / ADMIN_PASSWORD_HASH are configured (see DATA_DIR).
   // Two-way GitHub sync of assistants: every saved change is queued for a commit (an import that came FROM
   // GitHub is skipped; it would only find identical files anyway).
@@ -123,7 +141,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
   store.onSitesChanged = (ids, reason) => { if (reason !== 'github') github.queuePush(ids, reason); };
   github.start();   // periodic GitHub check + pull (Settings › GitHub sync › Check GitHub every)
   const admin = config.adminUser
-    ? createAdmin({ config, store, stats, activity, convs, fetchFn, readBody, github })
+    ? createAdmin({ config, store, stats, activity, convs, filter, fetchFn, readBody, github })
     : null;
   return http.createServer(async (req, res) => {
     const id = randomUUID();
@@ -212,6 +230,22 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
         if (!result) { status = 404; return json(res, status, { error: 'not_found' }, id); }
         status = result.status; return json(res, status, result.body, id);
       }
+      // Pre-AI filter for the website's own integration (AJOps): a read-only verdict for a message (no AI, nothing recorded),
+      // e.g. to skip the staff alert for spam; and staff status for one of the site's own conversations
+      // (status: restore = "Not spam", resume normal processing | spam = mark as spam).
+      if (req.method === 'POST' && (path === '/v1/filter/check' || path === '/v1/filter/status')) {
+        const site = authorizeSite(identity);
+        if (!site) { status = 403; return json(res, status, { error: 'site_token_required' }, id); }
+        const body = (await readBody(req, 16_384)) || {};
+        const meta = filterMeta(site, body);
+        if (path.endsWith('/status')) {
+          if (!['restore', 'spam'].includes(body.status)) { status = 400; return json(res, status, { error: 'invalid_status' }, id); }
+          status = 200; return json(res, status, { ok: filter.setStatus(SpamFilter.key(meta), body.status, meta) }, id);
+        }
+        if (typeof body.message !== 'string' || !body.message.trim()) { status = 400; return json(res, status, { error: 'invalid_message' }, id); }
+        const decision = filter.check({ text: body.message, sender: filterSender(body), meta, dryRun: true });
+        status = 200; return json(res, status, { action: decision.action, kind: decision.kind, reason: decision.reason }, id);
+      }
       if (req.method === 'POST' && (path === '/v1/chat' || path === '/v1/ajcore/reply')) {
         const site = authorizeSite(identity);
         if (!site) { status = 403; return json(res, status, { error: 'site_token_required' }, id); }
@@ -239,6 +273,24 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
             // Activity groups one chat into one row. Clients without a sessionId (e.g. aados) resend the full history each turn,
             // so their conversationId, else a hash of the first user message, stays the same for the whole chat.
             if (note.sessionId == null) note.conversation = conversationTag(context.conversationId, messages);
+            // Pre-AI filter: customer messages only (website chat + SMS). A filtered message never reaches routing or
+            // the AI: no lead, no handoff; the caller gets an empty (or fixed) reply plus `filtered`. The message and
+            // the decision stay in Activity and the GitHub transcript.
+            if (ajcore) {
+              const meta = filterMeta(site, body);
+              const decision = filter.check({ text: body.message, sender: context.visitor, meta });
+              if (decision.action !== 'pass') {
+                stats.ok(site.id);
+                status = 200;
+                note.filtered = `${decision.action}:${decision.kind}`;
+                if (Array.isArray(note.transcript)) {
+                  note.transcript.push({ role: 'tool', name: 'filter', content: `${decision.action === 'clarify' ? 'Clarification sent (no AI)' : 'Filtered before AI'} · ${decision.kind}: ${decision.reason}` });
+                  if (decision.text) note.transcript.push({ role: 'assistant', content: decision.text });
+                }
+                return json(res, status, { requestId: id, site: site.id, sessionId: ajcore.sessionId, reply: decision.text || '', senderName: 'AJMCP AI', filtered: { action: decision.action, kind: decision.kind, reason: decision.reason } }, id);
+              }
+              context.abuseSignal = true;   // the assistant may flag abuse with <abuse>…</abuse> (see chat.js)
+            }
             if (context.conversationKey) note.conversationKey = context.conversationKey;   // lets the admin End / Delete this session
             reply = context.conversationKey
               ? await routeChat({ entry: site, convs, key: context.conversationKey, messages, context, config, fetchFn, limiter: leadLimiter, log: (m) => console.info(`[routing] ${site.id} ${m}`) })
@@ -249,6 +301,11 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
           status = 200;
           note.assistant = reply.assistant || site.id; note.routedFrom = reply.routed && reply.routed.from; note.provider = reply.provider; note.model = reply.model;
           if (reply.sessionStart) note.sessionStart = reply.sessionStart;
+          // An assistant's abuse flag goes to the filter, which decides whether to suspend further messages.
+          if (ajcore && reply.abuse) {
+            const decision = filter.check({ text: body.message, sender: (body.visitor && typeof body.visitor === 'object') ? body.visitor : {}, meta: filterMeta(site, body), aiAbuse: true });
+            note.filtered = decision.action === 'filter' ? `suspended:${decision.kind}` : 'ai_flagged';
+          }
           if (Array.isArray(note.transcript)) note.transcript.push({ role: 'assistant', content: reply.text });
           return json(res, status, {
             requestId: id, site: site.id,

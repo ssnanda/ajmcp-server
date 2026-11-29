@@ -81,7 +81,7 @@ function readCookie(req, name) {
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export function createAdmin({ config, store, stats, activity, convs = null, fetchFn = fetch, readBody, github = null }) {
+export function createAdmin({ config, store, stats, activity, convs = null, filter = null, fetchFn = fetch, readBody, github = null }) {
   const freebuff = new FreebuffTerminal(config);
   // Sessions survive restarts and deploys: they are kept (hashed) in DATA_DIR/sessions.json. Each one is
   // tied to the current admin password, so a password change or --reset-admin signs everything out.
@@ -301,6 +301,23 @@ export function createAdmin({ config, store, stats, activity, convs = null, fetc
     if (method === 'POST' && path === '/admin/api/freebuff/stop') { freebuff.stop(); return send(res, 200, { ok: true }); }
     // Text-message sessions (routing + context), kept on disk across restarts. Reset = the next message starts fresh at the
     // front desk with no earlier context; Delete = also forget the session and its Activity rows. GitHub transcripts stay.
+    // Pre-AI spam / abuse filter (src/filter.js): inbox, settings, staff restore / mark as spam, statistics.
+    if (path.startsWith('/admin/api/spam')) {
+      if (!filter) throw new AdminError('spam_filter_unavailable', 503);
+      const view = () => ({ settings: filter.settings, inbox: filter.inbox(), stats: filter.stats });
+      if (method === 'GET' && path === '/admin/api/spam') return send(res, 200, view());
+      const body = method === 'GET' ? {} : ((await readBody(req, 64_000)) || {});
+      if (method === 'PUT' && path === '/admin/api/spam/settings') { filter.updateSettings(body); return send(res, 200, view()); }
+      if (method === 'POST' && path === '/admin/api/spam/status') {
+        const key = String(body.key || '');
+        if (!['restore', 'spam'].includes(body.status) || !key) throw new AdminError('invalid_spam_action', 400);
+        if (!filter.setStatus(key, body.status)) throw new AdminError('conversation_not_found', 404);
+        return send(res, 200, view());
+      }
+      if (method === 'POST' && path === '/admin/api/spam/delete') { filter.remove(String(body.key || '')); return send(res, 200, view()); }
+      if (method === 'POST' && path === '/admin/api/spam/stats/reset') { filter.resetStats(); return send(res, 200, view()); }
+      throw new AdminError('not_found', 404);
+    }
     if (method === 'GET' && path === '/admin/api/sessions') return send(res, 200, { sessions: convs ? convs.list().sort((a, b) => b.updatedAt - a.updatedAt) : [] });
     if (method === 'POST' && (path === '/admin/api/sessions/reset' || path === '/admin/api/sessions/delete')) {
       if (!convs) throw new AdminError('sessions_unavailable', 503);

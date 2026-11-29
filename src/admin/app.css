@@ -296,3 +296,33 @@ label.check input { width: auto; min-height: 0; }
 /* Activity: request type label + filter */
 .pill.purpose { margin-left: 6px; color: var(--violet); border-color: var(--violet); }
 .rail select.kind { width: auto; min-height: 32px; padding: 4px 8px; }
+
+/* ── Mobile ─────────────────────────────────────────────────────────────────────
+   Phones: no sideways page scroll, touch-sized controls, wide tables become wrapped "cards". */
+.seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.seg::-webkit-scrollbar { display: none; }
+.seg button { flex: 0 0 auto; white-space: nowrap; }
+code, .command { overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .topbar h1 { flex-basis: 100%; }
+  .topbar .who { flex: 1 1 auto; font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .topbar button { min-height: 40px; }
+  .menu .drop { right: auto; left: 0; }
+  .seg button { padding: 8px 12px; }
+  .mrow input { min-width: 0; width: 100%; }
+  .actions .grow { min-width: 0; flex-basis: 100%; }
+  button { min-height: 40px; }
+  .tree { max-height: 38vh; }
+  .split .panel { padding: 12px; }
+  .bubble { max-width: 100%; }
+  .rail { padding: 10px; max-height: none; }
+  .rail .actions { gap: 6px; }
+  .rail select.kind { flex: 1 1 100%; }
+  /* Activity + Open sessions: each row wraps as a card instead of an 8-column table. */
+  .rail .tbl thead { display: none; }
+  .rail .tbl tr { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .rail .tbl td { border: 0; padding: 0; }
+  .rail .tbl td.lead { flex-basis: 100%; font-weight: 600; order: -1; }
+  .rail .tbl tr.audit-row td { flex-basis: 100%; }
+  .rail .tbl .audit-toggle { margin: 4px 6px 0 0; }
+}
