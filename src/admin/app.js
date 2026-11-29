@@ -1040,6 +1040,9 @@ function githubView() {
   const poll = choose(gh.pollMinutes ?? 15, [[0, 'Off'], [5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']]);
   const chatEvery = choose(gh.chatMinutes ?? 15, [[5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']]);
   const st = gh.status || {};
+  const lastLine = (label, text) => h('p', { class: 'muted', style: 'margin:2px 0 8px 22px;font-size:12px' }, `${label}: ${text}`);
+  const lastPush = st.lastPush ? `${when(st.lastPush.at)} · ${st.lastPush.committed ? `commit ${st.lastPush.commit}, ${st.lastPush.files} file${st.lastPush.files === 1 ? '' : 's'}` : 'nothing to save'}` : 'never';
+  const lastPull = st.lastPull ? `${when(st.lastPull.at)} · ${st.lastPull.imported.length ? `updated ${st.lastPull.imported.join(', ')}` : 'nothing new'}${(st.lastPull.created || []).length ? ` · new ${st.lastPull.created.join(', ')}` : ''}` : 'never';
   const save = h('form', { onsubmit: (e) => {
     e.preventDefault();
     const body = { repo: repo.value.trim(), branch: branch.value.trim() || 'main', pushOnSave: push.checked, pullOnWebhook: pull.checked, syncChats: chats.checked, pollMinutes: Number(poll.value), chatMinutes: Number(chatEvery.value) };
@@ -1061,11 +1064,23 @@ function githubView() {
         h('li', null, 'Repository permissions: Contents › Read and write. Metadata › Read-only is added automatically.'),
         h('li', null, 'Everything else: No access (no Webhooks, no account permissions).'),
         h('li', null, 'Expiration: your choice (e.g. 90 days). When it expires, a github 401 error appears here; paste a new token in this field.'))),
-    h('div', { style: 'display:flex;flex-wrap:wrap;margin:6px 0 10px' },
-      check(push, 'Commit changes made in AJMCP'),
-      check(pull, 'Import pushes from GitHub (webhook)'),
-      check(chats, 'Also save chat transcripts (customer data)')),
-    h('div', { class: 'row' }, field('Check GitHub for new commits every', poll), field('Push new chat transcripts every', chatEvery)),
+    // Grouped by direction so each timer and its "last ran" line sit under the switch they belong to. "Apply changes
+    // made in GitHub" gates both the webhook and the periodic check (GitHubSync.tick / handleWebhook read pullOnWebhook).
+    h('div', { class: 'row' },
+      h('div', null,
+        h('label', null, 'Send to GitHub'),
+        check(push, 'Save assistant edits made here to GitHub'),
+        lastLine('Last saved', lastPush),
+        check(chats, 'Save chat transcripts to GitHub (customer data)'),
+        field('Upload new chat transcripts every', chatEvery),
+        gh.syncChats ? lastLine('Last upload', st.lastChats ? `${when(st.lastChats.at)} · ${st.lastChats.files} file${st.lastChats.files === 1 ? '' : 's'}` : 'none yet') : null),
+      h('div', null,
+        h('label', null, 'Get from GitHub'),
+        check(pull, 'Apply assistant changes made in GitHub (e.g. by ChatGPT)'),
+        field('Look for assistant changes every', poll),
+        lastLine('Last looked', st.lastPoll ? `${when(st.lastPoll.at)} · ${st.lastPoll.pulled ? 'changes found' : 'no changes'}` : 'not yet'),
+        lastLine('Last applied', lastPull),
+        h('p', { class: 'muted', style: 'margin:4px 0 0' }, 'With the GitHub webhook (below) changes arrive within seconds; this check is the fallback.'))),
     h('button', { type: 'submit' }, 'Save'));
   const actions = h('div', { class: 'row' },
     h('button', { type: 'button', onclick: () => run(async () => { const r = await api('/github/push-all', 'POST'); gh = r; if (!r.ok) throw new Error(r.error); }, 'Pushed') }, 'Push all to GitHub'),
@@ -1074,21 +1089,16 @@ function githubView() {
     field('Webhook URL (GitHub › repo Settings › Webhooks › Add: content type application/json, push events)', h('code', null, gh.webhookUrl)), copyButton(gh.webhookUrl),
     h('p', null, gh.webhookSet ? 'Webhook secret is set.' : 'No webhook secret yet.'),
     h('button', { type: 'button', onclick: () => run(async () => { const r = await api('/github/secret', 'POST'); gh = r; notice = { kind: 'ok', text: 'Paste this secret into the GitHub webhook (shown once):', secret: r.secret }; }) }, gh.webhookSet ? 'Replace webhook secret' : 'Create webhook secret'));
-  const lastPush = st.lastPush ? `${when(st.lastPush.at)}: ${st.lastPush.committed ? `commit ${st.lastPush.commit}, ${st.lastPush.files} files` : 'no changes'}` : 'never';
-  const lastPull = st.lastPull ? `${when(st.lastPull.at)}: imported ${st.lastPull.imported.length}, unchanged ${st.lastPull.unchanged.length}` : 'never';
   return [h('h2', null, 'GitHub sync'),
     h('div', { class: 'acct' }, save),
     actions,
-    h('div', { class: 'facts' }, field('Last push', h('span', null, lastPush)), field('Last pull', h('span', null, lastPull)),
-      field('Last check', h('span', null, st.lastPoll ? `${when(st.lastPoll.at)} · ${st.lastPoll.head}` : 'not yet')),
-      gh.syncChats ? field('Last chat commit', h('span', null, st.lastChats ? `${when(st.lastChats.at)}: ${st.lastChats.files} files` : 'none yet')) : null),
     st.lastError ? h('div', { class: 'notice err' }, st.lastError) : null,
     (st.rejected || []).length ? h('div', { class: 'notice err' }, 'Rejected from GitHub: ' + st.rejected.map((r) => `${r.id} (${words(r.error)})`).join(', ')) : null,
     (st.unknownFolders || []).length ? h('div', { class: 'notice' }, 'Folders with no matching assistant (create it here first): ' + st.unknownFolders.join(', ')) : null,
     h('h3', null, 'Versions'), versionsPanel(),
     h('h3', null, 'Webhook'), webhook,
     h('details', null, h('summary', null, 'How it works'),
-      h('p', null, 'One folder per assistant (<id>/), the same files as an export. Changes saved in AJMCP are committed a few seconds later; pushes to the branch are imported after validation (a folder is the whole assistant, including all manual knowledge). A package that fails validation is rejected and the assistant is left as it was. Folders without a matching assistant are reported, not created.'))];
+      h('p', null, 'One folder per assistant (<id>/), the same files as an export. Changes saved in AJMCP are committed a few seconds later; pushes to the branch are imported after validation (a folder is the whole assistant, including all manual knowledge). A package that fails validation is rejected and the assistant is left as it was. A new folder (e.g. one ChatGPT creates) becomes a new assistant with no website connection until you create a token for it under Access.'))];
 }
 
 function versionsPanel() {
