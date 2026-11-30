@@ -361,7 +361,10 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
       console.info(JSON.stringify({ t: entry.t, requestId: id, method: req.method, route: logRoute, status: entry.status, durationMs: entry.ms,
         site: note.site, channel: note.channel, sessionId: note.sessionId, provider: note.provider, model: note.model, error: note.error }));
       // Only the API routes matter here; browser page loads, favicon and probes would only add noise.
-      if (path.startsWith('/v1/') || path === '/mcp' || isAssistantMcp || path === '/github/webhook') activity.add(entry);
+      // A successful /v1/filter/check is a read-only verdict polled by AJOps (no AI, nothing saved): it would bury the real
+      // rows, so only a failed one is listed.
+      const quietCheck = path === '/v1/filter/check' && entry.status < 400;
+      if ((path.startsWith('/v1/') || path === '/mcp' || isAssistantMcp || path === '/github/webhook') && !quietCheck) activity.add(entry);
       // Optional (GitHub sync › "Also save chat transcripts"): one file per conversation, batched commits.
       if (Array.isArray(entry.transcript) && entry.transcript.length) github.queueChat(entry);
     }
