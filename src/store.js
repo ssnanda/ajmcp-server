@@ -222,7 +222,8 @@ export class SettingsStore {
       renameSync(tmp, this.file);
     } catch (error) {
       if (error instanceof StoreError) throw error;
-      throw new StoreError('storage_unavailable', 503);
+      console.error(`settings write failed: ${error.code || error.message}`); // e.g. ENOSPC when /data is full
+      throw new StoreError(error.code === 'ENOSPC' ? 'storage_full' : 'storage_unavailable', 503);
     }
     const before = this.state.sites || this.config.sites;
     this.state = next;

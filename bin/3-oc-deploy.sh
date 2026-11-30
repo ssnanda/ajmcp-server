@@ -262,9 +262,13 @@ render() {
 }
 
 echo "Applying ImageStream, BuildConfig, ConfigMap, Service, RBAC and data volume..."
-for file in openshift/imagestream.yaml openshift/buildconfig.yaml openshift/configmap.yaml openshift/service.yaml openshift/pvc.yaml openshift/rbac.yaml; do
+for file in openshift/imagestream.yaml openshift/buildconfig.yaml openshift/configmap.yaml openshift/service.yaml openshift/rbac.yaml; do
   render "$file" | oc apply -n "$PROJECT" -f -
 done
+# Create the data volume once; the server grows it afterwards (src/volume.js), and re-applying 1Gi would try to shrink it.
+if ! oc get pvc ajmcp-data -n "$PROJECT" >/dev/null 2>&1; then
+  oc apply -n "$PROJECT" -f openshift/pvc.yaml
+fi
 oc patch buildconfig "$APP" -n "$PROJECT" --type=merge \
   -p "{\"spec\":{\"strategy\":{\"dockerStrategy\":{\"buildArgs\":[{\"name\":\"CODEX_VERSION\",\"value\":\"$CODEX_VERSION\"},{\"name\":\"CLAUDE_VERSION\",\"value\":\"$CLAUDE_VERSION\"},{\"name\":\"COPILOT_VERSION\",\"value\":\"$COPILOT_VERSION\"},{\"name\":\"FREEBUFF_VERSION\",\"value\":\"$FREEBUFF_VERSION\"}]}}}}" >/dev/null
 

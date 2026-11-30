@@ -56,7 +56,11 @@ async function refresh() {
   state = await api('/state');
   try { cli = await api('/cli'); } catch { cli = null; }
   try { freebuff = await api('/freebuff'); } catch { freebuff = null; }
+  // The server re-checks npm daily; loading it here lets the Settings menu flag updates on every page.
+  if (!toolVersions) api('/tool-versions').then((data) => { toolVersions = data; if (state) render(); }).catch(() => {});
 }
+
+const updateCount = () => Object.values(toolVersions && toolVersions.tools || {}).filter((x) => x.updateAvailable).length;
 
 function copyButton(text, label = 'Copy') {
   const b = h('button', { type: 'button' }, label);
@@ -740,12 +744,13 @@ function toolVersionsPanel() {
       h('td', null, h('code', null, info.pinned || '—')),
       h('td', null, h('code', null, info.installed || '—')),
       h('td', null, h('code', null, info.latest || (toolVersions && !toolVersions.loading ? 'unavailable' : 'checking…'))),
-      h('td', null, h('span', { class: 'pill ' + (info.updateAvailable ? 'off' : info.latest ? 'on' : '') }, info.updateAvailable ? 'update available' : info.latest ? 'current' : 'unknown')),
+      h('td', null, h('span', { class: 'pill ' + (info.updateAvailable ? 'bad' : info.latest ? 'on' : '') }, info.updateAvailable ? `${info.latest} available` : info.latest ? 'current' : 'unknown')),
       h('td', null, info.updateAvailable ? copyButton(update, 'Copy update') : null));
   });
   const all = 'npm run tools:update -- --tool codex\nnpm run tools:update -- --tool claude\nnpm run tools:update -- --tool copilot\nnpm run tools:update -- --tool freebuff';
   return h('details', { class: 'card fold versions' },
-    h('summary', null, 'CLI versions', h('span', { class: 'sum' }, Object.values(tools).filter((x) => x.updateAvailable).length ? h('span', { class: 'pill off' }, 'updates available') : h('span', { class: 'pill on' }, toolVersions && !toolVersions.loading ? 'checked' : 'checking…'))),
+    h('summary', null, 'CLI versions', h('span', { class: 'sum' }, updateCount() ? h('span', { class: 'pill bad' }, `${updateCount()} update${updateCount() === 1 ? '' : 's'} available`) : h('span', { class: 'pill on' }, toolVersions && !toolVersions.loading ? 'checked' : 'checking…'),
+      toolVersions && toolVersions.checkedAt ? h('span', { class: 'meta' }, ` · checked ${new Date(toolVersions.checkedAt).toLocaleString()}`) : null)),
     h('div', { class: 'tblwrap mt' }, h('table', { class: 'tbl' },
       h('thead', null, h('tr', null, ['Provider', 'Pinned', 'Installed', 'npm latest', 'Status', 'Command'].map((x) => h('th', null, x)))), h('tbody', null, ...rows))),
     h('div', { class: 'actions mt' },
@@ -754,7 +759,7 @@ function toolVersionsPanel() {
         catch (error) { notice = { kind: 'err', text: error.message }; render(); }
       } }, 'Check now'),
       copyButton(all, 'Copy all update commands')),
-    h('div', { class: 'meta mt' }, 'Run update commands in the repository, review tool-versions.json, then rebuild and deploy. Live pods are never modified in place.'));
+    h('div', { class: 'meta mt' }, 'bin/3-oc-deploy.sh pins the latest versions and rebuilds the image. Live pods are never modified in place.'));
 }
 
 function ollamaPanel() {
@@ -1270,11 +1275,13 @@ async function signOut() {
 // Settings opens on hover (desktop) or click/tap; Account sits at the bottom.
 function topbar() {
   const menu = h('div', { class: 'menu' });
-  const item = (v, label) => h('button', { type: 'button', role: 'menuitem', class: view === v ? 'on' : null, onclick: () => { menu.classList.remove('open'); go(v); } }, label);
+  const updates = updateCount();
+  const badge = updates ? h('span', { class: 'pill bad', title: `${updates} CLI update${updates === 1 ? '' : 's'} available` }, String(updates)) : null;
+  const item = (v, label, extra = null) => h('button', { type: 'button', role: 'menuitem', class: view === v ? 'on' : null, onclick: () => { menu.classList.remove('open'); go(v); } }, label, extra);
   menu.append(
-    h('button', { type: 'button', 'aria-haspopup': 'menu', onclick: () => menu.classList.toggle('open') }, '⚙ Settings'),
+    h('button', { type: 'button', 'aria-haspopup': 'menu', onclick: () => menu.classList.toggle('open') }, '⚙ Settings', badge && ' ', badge),
     h('div', { class: 'drop' }, h('div', { class: 'drop-in', role: 'menu' },
-      item('dashboard', 'Dashboard'), item('providers', 'AI Providers'), item('connections', 'Connections'), item('github', 'GitHub sync'), item('spam', 'Spam filter'), item('roadmap', 'Roadmap'), h('hr'), item('account', 'Account'))));
+      item('dashboard', 'Dashboard'), item('providers', 'AI Providers', updates ? h('span', { class: 'pill bad', style: 'margin-left:6px' }, `${updates} update${updates === 1 ? '' : 's'}`) : null), item('connections', 'Connections'), item('github', 'GitHub sync'), item('spam', 'Spam filter'), item('roadmap', 'Roadmap'), h('hr'), item('account', 'Account'))));
   return h('header', { class: 'topbar' },
     h('h1', null, h('a', { href: location.pathname, title: 'Dashboard', onclick: (e) => { e.preventDefault(); sel.add = false; go('dashboard'); } }, 'AJMCP Admin')),
     h('span', { class: 'who' }, `v${state.version} · ${state.user}`),

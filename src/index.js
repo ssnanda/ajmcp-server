@@ -2,11 +2,13 @@ import { loadConfig } from './config.js';
 import { createAjmcpServer } from './server.js';
 import { SettingsStore } from './store.js';
 import { APP_VERSION } from './version.js';
+import { startVolumeAutogrow } from './volume.js';
 
 const config = loadConfig();
 const store = new SettingsStore(config);
 store.load();
 const server = createAjmcpServer(config, { store });
+startVolumeAutogrow(config);
 server.listen(config.port, config.host, () => {
   console.info(JSON.stringify({ event: 'listening', port: config.port, host: config.host,
     version: APP_VERSION, tenantCount: config.sites.length, admin: Boolean(config.adminUser) }));

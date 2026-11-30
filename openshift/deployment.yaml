@@ -34,6 +34,9 @@ spec:
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef: { fieldPath: metadata.namespace }
+            # src/volume.js doubles this PVC when /data passes 80%, up to DATA_PVC_MAX.
+            - { name: DATA_PVC, value: ajmcp-data }
+            - { name: DATA_PVC_MAX, value: 10Gi }
             - name: OPENAI_API_KEY
               valueFrom:
                 secretKeyRef: { name: ajmcp-secrets, key: openai-api-key }
@@ -64,6 +67,10 @@ spec:
           volumeMounts:
             - { name: site-config, mountPath: /run/secrets/ajmcp, readOnly: true }
             - { name: data, mountPath: /data }
+            # Regenerable CLI caches stay off the 1Gi data PVC: Copilot self-updates into ~/.cache (~300M per
+            # release) and Codex unpacks plugins into ~/.codex/.tmp; together they filled /data (storage_unavailable).
+            - { name: cli-cache, mountPath: /data/home/.cache }
+            - { name: codex-tmp, mountPath: /data/home/.codex/.tmp }
             - { name: tmp, mountPath: /tmp }
             # Bounded scratch space for admin CLI sessions; the container root remains read-only.
             - { name: workspace, mountPath: /workspace }
@@ -151,6 +158,10 @@ spec:
             items: [ { key: sites.json, path: sites.json } ]
         - name: data
           persistentVolumeClaim: { claimName: ajmcp-data }
+        - name: cli-cache
+          emptyDir: { sizeLimit: 1Gi }
+        - name: codex-tmp
+          emptyDir: { sizeLimit: 256Mi }
         - name: tmp
           emptyDir: { sizeLimit: 512Mi }
         - name: workspace

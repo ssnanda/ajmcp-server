@@ -23,6 +23,14 @@ const ASSETS = {
 };
 const assetCache = new Map();
 const PINNED_TOOLS = JSON.parse(readFileSync(new URL('../tool-versions.json', import.meta.url), 'utf8'));
+const VERSION_CHECK_MS = 24 * 3600_000;
+/** True when npm's `latest` (x.y.z) is newer than the version baked into this image. */
+const newerVersion = (latest, pinned) => {
+  const a = /^(\d+)\.(\d+)\.(\d+)/.exec(latest || ''); const b = /^(\d+)\.(\d+)\.(\d+)/.exec(pinned || '');
+  if (!a || !b) return false;
+  for (let i = 1; i <= 3; i += 1) if (Number(a[i]) !== Number(b[i])) return Number(a[i]) > Number(b[i]);
+  return false;
+};
 const TOOL_PACKAGES = Object.freeze({ codex: '@openai/codex', claude: '@anthropic-ai/claude-code', copilot: '@github/copilot', freebuff: 'freebuff' });
 
 const SESSION_COOKIE = 'ajmcp_session';
@@ -114,7 +122,7 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
   }, (error, stdout) => resolve(error ? '' : String(stdout).trim().slice(0, 120))));
 
   async function toolVersionView(force = false) {
-    if (!force && versionCache.value && Date.now() - versionCache.at < 15 * 60_000) return versionCache.value;
+    if (!force && versionCache.value && Date.now() - versionCache.at < VERSION_CHECK_MS) return versionCache.value;
     const entries = await Promise.all(Object.entries(TOOL_PACKAGES).map(async ([tool, packageName]) => {
       const binary = tool === 'claude' ? 'claude' : tool;
       const [installed, latest] = await Promise.all([
@@ -123,11 +131,13 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
           .then((response) => response.ok ? response.json() : null).then((data) => typeof data?.version === 'string' ? data.version : '').catch(() => '')
       ]);
       const pinned = String(PINNED_TOOLS[tool] || '');
-      return [tool, { package: packageName, pinned, installed, latest, updateAvailable: Boolean(latest && pinned && latest !== pinned) }];
+      return [tool, { package: packageName, pinned, installed, latest, updateAvailable: newerVersion(latest, pinned) }];
     }));
     versionCache = { at: Date.now(), value: { checkedAt: new Date().toISOString(), tools: Object.fromEntries(entries) } };
     return versionCache.value;
   }
+  // Re-check npm once a day even when nobody opens the admin UI; the next page load then shows the result.
+  setInterval(() => { toolVersionView(true).catch(() => {}); }, VERSION_CHECK_MS).unref();
 
   const sessionFor = (req) => {
     const raw = readCookie(req, SESSION_COOKIE);

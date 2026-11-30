@@ -4,7 +4,7 @@ import { request } from 'node:https';
 const SA = '/var/run/secrets/kubernetes.io/serviceaccount';
 const enc = (value) => Buffer.from(String(value)).toString('base64');
 
-function apiRequest(method, path, body, read = readFileSync) {
+export function apiRequest(method, path, body, read = readFileSync) {
   const host = process.env.KUBERNETES_SERVICE_HOST;
   const port = Number(process.env.KUBERNETES_SERVICE_PORT_HTTPS || 443);
   if (!host) throw new Error('openshift_api_unavailable');
