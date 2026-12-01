@@ -67,6 +67,17 @@ quiet hours + time zone, per-assistant on/channels/minutes; pending/recent lists
 
 Agent runs are deliberately basic one-shot tasks and **must not** be exposed to public visitors or WordPress site tokens. The CLI commands require separately valid provider API keys; personal ChatGPT/Claude subscription tokens are not used for the gateway.
 
+## Admin API with an integration token (AadOS)
+
+Admin › Connections › **Integration tokens** creates a long-lived, revocable token (`ajmcpi_…`, shown once, stored as a
+hash in `DATA_DIR/settings.json`, max 5). Send `Authorization: Bearer ajmcpi_…` to `/admin/api/*`:
+
+- Every `GET` except `/admin/api/integrations` and `/admin/api/freebuff/events`.
+- Writes: `PUT /master`, `PUT /sites/{id}` (body reduced to `{ "disabled": true|false }`), `POST /spam/status`,
+  `POST /followups/cancel`, `POST /sessions/reset`, `DELETE /activity`, `POST /github/push-all|pull-all|push-chats|tags`.
+- Anything else is `403 not_allowed_for_integration_token`; a bearer that is not a live token is `401` (no cookie fallback).
+- Writes still need `content-type: application/json`. Token management (`/admin/api/integrations`) is session-only.
+
 ## Assistant-management MCP (connection token)
 
 `POST|GET|DELETE /assistants/mcp`: MCP Streamable HTTP, stateless. It lets an AI client read and

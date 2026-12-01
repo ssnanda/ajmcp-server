@@ -213,3 +213,34 @@ test('named access tokens: AJOps gets its own, replacing keeps one per label, re
   await call('/admin/api/sites/ncllcagents', 'PUT', { disabled: true });
   assert.equal((await chat(third.data.token)).status, 401);
 });
+
+test('integration tokens: reads and listed actions only; managed by a signed-in admin; revocable', async (t) => {
+  const fx = await fixture();
+  const { server, call } = fx;
+  t.after(() => server.close());
+  await call('/admin/api/login', 'POST', { username: 'admin', password: 'correct horse battery' });
+  await call('/admin/api/sites', 'POST', { id: 'demo-site', provider: 'openai', model: 'gpt-a', systemPrompt: 'Be brief.' });
+  const made = await call('/admin/api/integrations', 'POST', { label: 'AadOS' });
+  assert.equal(made.res.status, 201);
+  assert.match(made.data.token, /^ajmcpi_[0-9a-f]{64}$/);
+  const auth = { authorization: `Bearer ${made.data.token}` };
+
+  assert.equal((await call('/admin/api/state', 'GET', undefined, auth)).res.status, 200);
+  assert.equal((await call('/admin/api/activity', 'GET', undefined, auth)).res.status, 200);
+  // Token management, keys and password stay session-only.
+  assert.equal((await call('/admin/api/integrations', 'GET', undefined, auth)).res.status, 403);
+  assert.equal((await call('/admin/api/keys', 'PUT', { openai: 'sk-x' }, auth)).res.status, 403);
+  assert.equal((await call('/admin/api/password', 'POST', { current: 'x', next: 'y'.repeat(20) }, auth)).res.status, 403);
+  // Enable / disable only: other fields are ignored.
+  const off = await call('/admin/api/sites/demo-site', 'PUT', { disabled: true, systemPrompt: 'changed' }, auth);
+  assert.equal(off.res.status, 200);
+  assert.equal(off.data.site.disabled, true);
+  assert.equal(off.data.site.systemPrompt, 'Be brief.');
+  assert.equal((await call('/admin/api/sites/demo-site', 'PUT', { systemPrompt: 'changed' }, auth)).res.status, 400);
+  assert.equal((await call('/admin/api/activity', 'DELETE', {}, auth)).res.status, 200);
+  // A wrong bearer never falls back to the cookie.
+  assert.equal((await call('/admin/api/state', 'GET', undefined, { authorization: 'Bearer ajmcpi_' + '0'.repeat(64) })).res.status, 401);
+
+  await call(`/admin/api/integrations/${made.data.id}`, 'DELETE');
+  assert.equal((await call('/admin/api/state', 'GET', undefined, auth)).res.status, 401);
+});

@@ -33,6 +33,22 @@ const newerVersion = (latest, pinned) => {
 };
 const TOOL_PACKAGES = Object.freeze({ codex: '@openai/codex', claude: '@anthropic-ai/claude-code', copilot: '@github/copilot', freebuff: 'freebuff' });
 
+// Integration tokens (Connections › Integration tokens, e.g. AadOS) may call every GET below except these, plus only
+// the writes listed. Everything else (keys, logins, assistant edits, tokens, password, settings) stays session-only.
+const INTEGRATION_GET_BLOCKED = new Set(['/admin/api/freebuff/events', '/admin/api/integrations']);
+const INTEGRATION_WRITES = [
+  ['PUT', /^\/admin\/api\/master$/],
+  ['PUT', /^\/admin\/api\/sites\/[a-z0-9][a-z0-9-_]{1,63}$/],   // enable / disable only: the body is reduced to { disabled }
+  ['POST', /^\/admin\/api\/spam\/status$/],
+  ['POST', /^\/admin\/api\/followups\/cancel$/],
+  ['POST', /^\/admin\/api\/sessions\/reset$/],
+  ['DELETE', /^\/admin\/api\/activity$/],
+  ['POST', /^\/admin\/api\/github\/(push-all|pull-all|push-chats|tags)$/]
+];
+export const integrationAllowed = (method, path) => (method === 'GET'
+  ? !INTEGRATION_GET_BLOCKED.has(path) && !path.startsWith('/admin/api/integrations/')
+  : INTEGRATION_WRITES.some(([m, re]) => m === method && re.test(path)));
+
 const SESSION_COOKIE = 'ajmcp_session';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;          // not remembered: until the browser closes, 12h at most
 const REMEMBER_TTL_MS = 30 * 24 * 60 * 60 * 1000;     // remembered: 30 days, renewed while you keep using it
@@ -151,6 +167,16 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
       persist();
     }
     return { id: key, ...session };
+  };
+
+  /** The integration token on `Authorization: Bearer ajmcpi_…`, or null. Every stored hash is compared (no early exit). */
+  const integrationFor = (req) => {
+    const m = /^Bearer (ajmcpi_[0-9a-f]{64})$/i.exec(String(req.headers.authorization || ''));
+    if (!m) return null;
+    const candidate = Buffer.from(sha(m[1]), 'hex');
+    let hit = null;
+    for (const t of store.apiTokens()) { const expected = Buffer.from(t.tokenHash, 'hex'); if (expected.length === candidate.length && timingSafeEqual(expected, candidate)) hit = t; }
+    return hit;
   };
 
   const cookie = (req, value, maxAge) => {
@@ -275,7 +301,13 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
     if (method !== 'GET') checkWrite(req);
     if (method === 'POST' && path === '/admin/api/login') return login(req, res);
 
-    const session = sessionFor(req);
+    // Integration token (server-to-server, e.g. AadOS): only the routes in integrationAllowed(). A bearer header that
+    // is not a live integration token is rejected outright rather than falling back to the cookie.
+    const integration = req.headers.authorization ? integrationFor(req) : null;
+    if (req.headers.authorization && !integration) throw new AdminError('unauthorized', 401);
+    if (integration && !integrationAllowed(method, path)) throw new AdminError('not_allowed_for_integration_token', 403);
+    if (integration) store.touchApiToken(integration.id);
+    const session = integration ? { id: `integration:${integration.id}` } : sessionFor(req);
     if (!session) throw new AdminError('unauthorized', 401);
 
     if (method === 'POST' && path === '/admin/api/logout') {
@@ -400,6 +432,12 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
     const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req, bodyLimit);
     const isObject = body && typeof body === 'object' && !Array.isArray(body);
     if (!isObject) throw new AdminError('invalid_request');
+
+    // Integration tokens may only switch an assistant on or off.
+    if (integration && method === 'PUT' && path.startsWith('/admin/api/sites/')) {
+      for (const k of Object.keys(body)) if (k !== 'disabled') delete body[k];
+      if (typeof body.disabled !== 'boolean') throw new AdminError('invalid_request');
+    }
 
     if (method === 'POST' && path === '/admin/api/sites') {
       const { site, token } = store.addSite(body);
@@ -533,6 +571,16 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
         github.status.lastError = String(error.message || error);
         return send(res, 200, { ok: false, error: github.status.lastError, ...githubView(req.headers.host) });
       }
+    }
+    // Integration tokens (session only: integrationAllowed() blocks these paths for bearer callers).
+    if (method === 'GET' && path === '/admin/api/integrations') return send(res, 200, { tokens: store.apiTokens().map(({ id, label, tokenHint, createdAt, lastUsedAt }) => ({ id, label, tokenHint, createdAt, lastUsedAt })) });
+    if (method === 'POST' && path === '/admin/api/integrations') {
+      const { token, entry } = store.addApiToken(body.label);
+      return send(res, 201, { token, id: entry.id, label: entry.label, tokenHint: entry.tokenHint });
+    }
+    if (method === 'DELETE' && path.startsWith('/admin/api/integrations/')) {
+      store.removeApiToken(path.slice('/admin/api/integrations/'.length));
+      return send(res, 200, { ok: true });
     }
     // Assistant-management connections (/assistants/mcp): short-lived tokens for Claude Code / ChatGPT.
     if (method === 'GET' && path === '/admin/api/connections') return send(res, 200, { connections: connectionsView() });

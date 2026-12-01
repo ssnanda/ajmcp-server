@@ -1052,7 +1052,27 @@ function connectionsView() {
     h('h3', null, 'Active tokens'),
     rows.length ? h('table', { class: 'tbl' }, h('thead', null, h('tr', null, ...['Name', 'Access', 'Token', 'Expires', 'Last used', ''].map((t) => h('th', null, t)))), h('tbody', null, ...rows)) : h('p', { class: 'muted' }, 'None.'),
     h('details', null, h('summary', null, 'What this is'),
-      h('p', null, 'Lets an AI client (Claude Code, a ChatGPT connector) list, read, export, import and edit assistants and run their tests through /assistants/mcp. Tokens expire after 15 or 30 minutes and never reach provider keys, CLI logins or website tokens.'))];
+      h('p', null, 'Lets an AI client (Claude Code, a ChatGPT connector) list, read, export, import and edit assistants and run their tests through /assistants/mcp. Tokens expire after 15 or 30 minutes and never reach provider keys, CLI logins or website tokens.')),
+    ...integrationsSection()];
+}
+
+/* ---------- integration tokens: long-lived, revocable bearer tokens for apps such as AadOS ---------- */
+let integrations = null;   // [{ id, label, tokenHint, createdAt, lastUsedAt }]
+let lastIntegration = null; // { token, id, label } shown once
+function integrationsSection() {
+  if (!integrations) api('/integrations').then((d) => { integrations = d.tokens; if (view === 'connections') render(); }).catch(() => { integrations = []; });
+  const label = h('input', { value: 'AadOS', maxlength: 40, required: true });
+  const form = h('form', { onsubmit: (e) => { e.preventDefault(); run(async () => { lastIntegration = await api('/integrations', 'POST', { label: label.value.trim() }); integrations = null; }, 'Token created; copy it now, it is shown once'); } },
+    h('div', { class: 'row' }, field('Name', label)), h('button', { type: 'submit' }, 'Create integration token'));
+  const rows = (integrations || []).map((t) => h('tr', null, h('td', null, t.label), h('td', null, `…${t.tokenHint}`),
+    h('td', null, t.createdAt ? new Date(t.createdAt).toLocaleDateString() : '–'), h('td', null, t.lastUsedAt ? new Date(t.lastUsedAt).toLocaleString() : '–'),
+    h('td', null, h('button', { type: 'button', onclick: () => confirm(`Revoke ${t.label}? It stops working immediately.`) && run(async () => { await api('/integrations/' + t.id, 'DELETE'); integrations = null; if (lastIntegration && lastIntegration.id === t.id) lastIntegration = null; }, 'Token revoked') }, 'Revoke'))));
+  return [h('h3', null, 'Integration tokens'),
+    h('div', { class: 'acct' }, form,
+      lastIntegration ? [field(`${lastIntegration.label} token (shown once)`, h('div', { class: 'secret' }, lastIntegration.token)), copyButton(lastIntegration.token, 'Copy token')] : null),
+    rows.length ? h('table', { class: 'tbl' }, h('thead', null, h('tr', null, ...['Name', 'Token', 'Created', 'Last used', ''].map((x) => h('th', null, x)))), h('tbody', null, ...rows)) : h('p', { class: 'muted' }, 'None.'),
+    h('details', null, h('summary', null, 'What this is'),
+      h('p', null, 'For server-to-server apps (AadOS). Does not expire. Reads everything in this admin and can run: master switch, assistant on/off, spam restore/mark, cancel follow-up, reset session, clear activity, GitHub push/pull/push chats/tag. Cannot see or change keys, logins, website tokens, assistant settings or the password.'))];
 }
 
 /* ---------- GitHub sync: assistants <-> private repo, run by the server ---------- */

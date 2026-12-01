@@ -62,6 +62,17 @@ function cleanConnections(raw) {
   })).filter((c) => c.id && /^[0-9a-f]{64}$/.test(c.tokenHash) && live(c));
 }
 
+// Integration API tokens (e.g. AadOS): long-lived, revocable bearer tokens for a fixed set of admin API routes
+// (all reads plus a short list of everyday actions; see INTEGRATION_ROUTES in admin.js). Stored as hashes on the data
+// volume so they survive redeploys without a Secret change; the token is shown once. At most 5.
+function cleanApiTokens(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 5).map((t) => ({
+    id: String(t.id), label: String(t.label || '').slice(0, 40), tokenHash: String(t.tokenHash || ''), tokenHint: String(t.tokenHint || ''),
+    createdAt: t.createdAt || null, lastUsedAt: t.lastUsedAt || null
+  })).filter((t) => t.id && /^[0-9a-f]{64}$/.test(t.tokenHash));
+}
+
 // GitHub sync settings (see github-sync.js). The token and webhook secret stay in settings.json (mode 600).
 const REPO_RE = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 const BRANCH_RE = /^[A-Za-z0-9._/-]{1,100}$/;
@@ -173,7 +184,7 @@ export class SettingsStore {
     this.file = config.dataDir ? join(config.dataDir, 'settings.json') : '';
     this.env = { openai: config.openaiApiKey, anthropic: config.anthropicApiKey, nvidia: config.nvidiaApiKey, claude: config.claudeOauthToken, copilot: config.copilotToken, passwordHash: config.adminPasswordHash };
     this.envMaster = { provider: config.master ? config.master.provider : '', models: { ...emptyMaster().models, ...(config.master ? config.master.models : {}) } };
-    this.state = { sites: undefined, keys: {}, passwordHash: '', passwordBase: '', master: undefined, timeouts: {}, connections: [], github: cleanGithub(), roadmap: cleanRoadmap(DEFAULT_ROADMAP) };
+    this.state = { sites: undefined, keys: {}, passwordHash: '', passwordBase: '', master: undefined, timeouts: {}, connections: [], apiTokens: [], github: cleanGithub(), roadmap: cleanRoadmap(DEFAULT_ROADMAP) };
     this.onSitesChanged = null;   // (ids, reason) => void; set by the GitHub sync
   }
 
@@ -192,6 +203,7 @@ export class SettingsStore {
       master: data.master && typeof data.master === 'object' ? cleanMaster(data.master) : undefined,
       timeouts: cleanTimeouts(data.timeouts),
       connections: cleanConnections(data.connections),
+      apiTokens: cleanApiTokens(data.apiTokens),
       github: cleanGithub(data.github),
       githubStatus: cleanGithubStatus(data.githubStatus),
       roadmap: cleanRoadmap(data.roadmap ?? DEFAULT_ROADMAP)
@@ -218,7 +230,7 @@ export class SettingsStore {
     try {
       mkdirSync(this.config.dataDir, { recursive: true });
       const tmp = `${this.file}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ sites: next.sites, keys: next.keys, passwordHash: next.passwordHash, passwordBase: next.passwordBase, master: next.master, timeouts: next.timeouts, connections: next.connections || [], github: next.github || cleanGithub(), githubStatus: cleanGithubStatus(next.githubStatus), roadmap: next.roadmap || [] }, null, 2) + '\n', { mode: 0o600 });
+      writeFileSync(tmp, JSON.stringify({ sites: next.sites, keys: next.keys, passwordHash: next.passwordHash, passwordBase: next.passwordBase, master: next.master, timeouts: next.timeouts, connections: next.connections || [], apiTokens: next.apiTokens || [], github: next.github || cleanGithub(), githubStatus: cleanGithubStatus(next.githubStatus), roadmap: next.roadmap || [] }, null, 2) + '\n', { mode: 0o600 });
       renameSync(tmp, this.file);
     } catch (error) {
       if (error instanceof StoreError) throw error;
@@ -434,6 +446,37 @@ export class SettingsStore {
   }
 
   /** Records when a connection token was last used (at most once a minute, to keep writes rare). */
+  /** Integration API tokens (hashes only). */
+  apiTokens() { return (this.state.apiTokens || []).map((t) => ({ ...t })); }
+
+  /** New integration token (shown once). */
+  addApiToken(label) {
+    const name = String(label || '').trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/.test(name)) throw new StoreError('invalid_token_label');
+    const list = this.apiTokens();
+    if (list.length >= 5) throw new StoreError('too_many_tokens');
+    const token = `ajmcpi_${randomBytes(32).toString('hex')}`;
+    const entry = { id: randomBytes(6).toString('hex'), label: name, tokenHash: tokenHash(token), tokenHint: token.slice(-4), createdAt: new Date().toISOString(), lastUsedAt: null };
+    this.write({ ...this.state, sites: this.state.sites ?? this.sites(), apiTokens: [...list, entry] });
+    return { token, entry };
+  }
+
+  removeApiToken(id) {
+    const list = this.apiTokens();
+    if (!list.some((t) => t.id === id)) throw new StoreError('token_not_found', 404);
+    this.write({ ...this.state, sites: this.state.sites ?? this.sites(), apiTokens: list.filter((t) => t.id !== id) });
+  }
+
+  /** Records when an integration token was last used (at most once a minute). */
+  touchApiToken(id) {
+    const list = this.apiTokens();
+    const at = list.findIndex((t) => t.id === id);
+    if (at < 0) return;
+    if (Date.now() - (list[at].lastUsedAt ? Date.parse(list[at].lastUsedAt) : 0) < 60_000) return;
+    list[at] = { ...list[at], lastUsedAt: new Date().toISOString() };
+    try { this.write({ ...this.state, sites: this.state.sites ?? this.sites(), apiTokens: list }); } catch { /* best effort */ }
+  }
+
   touchConnection(connectionId) {
     const list = this.connections();
     const at = list.findIndex((c) => c.id === connectionId);
