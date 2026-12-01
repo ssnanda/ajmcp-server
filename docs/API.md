@@ -39,6 +39,27 @@ Emergencies, bare STOP/HELP words, requests for a person and allowlisted senders
 - Admin: `GET /admin/api/spam`, `PUT /admin/api/spam/settings`, `POST /admin/api/spam/status|delete|stats/reset`
   (Settings › Spam filter). State lives in `DATA_DIR/filter.json`.
 
+## Inactivity follow-ups (site token)
+
+At most one short, assistant-written line per conversation after the customer goes quiet following an AI answer
+(website chat and SMS). Off by default: admin › Settings › Follow-ups (global on/off, channels, minutes — default 5,
+quiet hours + time zone, per-assistant on/channels/minutes; pending/recent lists, Cancel, statistics). Code:
+`src/followups.js`; state in `DATA_DIR/followups.json`.
+
+- Scheduled after every successful `/v1/ajcore/reply` answer (not after a handoff, abuse flag, filtered message or
+  empty reply). Any customer message (`/v1/ajcore/reply` or `/v1/filter/check`) cancels a pending one and counts as a
+  response to a sent one. The conversation id includes `siteUuid`, so callers must send it on both endpoints.
+- `POST /v1/followups/due` `{ siteUuid }` → `{ items: [{ id, channel, siteUuid, sessionId, conversationKey, assistant, minutes }] }`.
+  No AI. Items failing server checks (turned off, quiet hours, spam filter, SMS session reset, already followed up,
+  more than 15 min late) are closed with that reason. Successful polls are not listed in Activity.
+- `POST /v1/followups/<id>/generate` `{ history: [{ role, content, at? }] }` → `{ text, assistant }` or `{ skip }`.
+  Claims the item once (a second call gets `already_claimed`). Checks before the AI: last message must be the AI's,
+  last customer message not a decline/close ("no thanks", "bye", "that's all"…). The conversation's active assistant
+  writes it (one line; may answer SKIP); lines asking for contact details or mentioning offers are dropped.
+- `POST /v1/followups/<id>/result` `{ status: "sent" | "skipped", reason }` (or `/skip`). A sent follow-up is added to
+  Activity and the conversation's GitHub chat transcript. Claimed-but-unanswered items close after 3 min, undelivered
+  ones after 10 min; nothing is retried.
+
 ## Admin-only APIs (separate admin token)
 
 - `GET /v1/admin/tools` — installed `codex` and `claude` CLI versions

@@ -251,6 +251,9 @@ export class SpamFilter {
 
   remove(key) { const had = this.senders.delete(key); this.schedule(); return had; }
 
+  /** Current status of one conversation ('ok' when unknown); read-only, used by follow-up eligibility. */
+  statusOf(key) { return (this.senders.get(key) || {}).status || 'ok'; }
+
   /** Spam inbox: every non-ok sender (spam, suspended, awaiting clarification), newest first. */
   inbox() {
     return [...this.senders.entries()].filter(([, v]) => v.status && v.status !== 'ok')

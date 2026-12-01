@@ -2,6 +2,8 @@
 // says it can save leads. The reply comes back with an optional, already-validated `lead` that the plugin saves.
 import { generateReply } from './provider.js';
 import { leadPromptBlock, extractLead, validateLeadArgs } from './leads.js';
+import { followupBlock, cleanFollowup, FOLLOWUP_NOTE } from './followups.js';
+import { DEFAULT_FALLBACK } from './knowledge.js';
 
 // Text-message replies: short, plain, no formatting.
 const SMS_BLOCK = [
@@ -92,7 +94,7 @@ export function cleanSms(text, max = 480) {
 
 /** Applies the channel and handoff rules around one model call. */
 async function reply(site, messages, context, config, fetchFn) {
-  const blocks = [site.systemPrompt, context.channel === 'sms' ? SMS_BLOCK : '', context.handoff ? HANDOFF_BLOCK : '', routingBlock(context.routing), context.abuseSignal ? ABUSE_BLOCK : ''].filter(Boolean);
+  const blocks = [site.systemPrompt, context.channel === 'sms' ? SMS_BLOCK : '', context.handoff ? HANDOFF_BLOCK : '', routingBlock(context.routing), context.abuseSignal ? ABUSE_BLOCK : '', context.followup ? followupBlock(context.followup.minutes) : ''].filter(Boolean);
   const turnSite = blocks.length > 1 ? { ...site, systemPrompt: blocks.join('\n\n') } : site;
   const raw = await generateReply(turnSite, messages, config, fetchFn);
   const { visible: afterAbuse, reason: abuse } = extractAbuse(raw.text);
@@ -124,4 +126,19 @@ export async function runChat({ site, messages, context = {}, config, fetchFn, l
   // Whenever a lead is on its way (or was refused), the visible text must not announce a completed save.
   const text = CLAIMS_DONE.test(visible) || !visible ? NEUTRAL : visible;
   return { ...answer, text, ...(lead ? { lead } : { leadError }) };
+}
+
+/**
+ * One inactivity follow-up line (src/followups.js) from the conversation's active assistant: its own instructions and
+ * knowledge, the conversation so far, and the follow-up block. No lead capture, handoff, routing or abuse tags.
+ * Returns { text | null, reason, provider, model, usage }.
+ */
+export async function runFollowup({ site, history, channel, minutes, config, fetchFn }) {
+  const messages = [...history, { role: 'user', content: FOLLOWUP_NOTE(minutes) }];
+  const answer = await reply(site, messages, { channel, followup: { minutes } }, config, fetchFn);
+  // The strict-knowledge fallback ("I don't have that information…") is never a follow-up.
+  const fallback = answer.model === 'knowledge' || [site.fallback, DEFAULT_FALLBACK].filter(Boolean).some((f) => answer.text.trim() === String(f).trim());
+  if (fallback) return { text: null, reason: 'knowledge_fallback', provider: answer.provider, model: answer.model, usage: answer.usage };
+  const { text, reason } = cleanFollowup(answer.handoff !== undefined || answer.transfer ? '' : answer.text);
+  return { text, reason: text ? '' : reason, provider: answer.provider, model: answer.model, usage: answer.usage };
 }

@@ -9,7 +9,7 @@ const MASTER_CHOICES = [['', 'Per assistant'], ['claude', 'Claude'], ['codex', '
 const MASTER_PROVIDER = { claude: 'claude-cli', codex: 'codex-cli', antigravity: 'antigravity-cli', copilot: 'copilot-cli', nvidia: 'nvidia', ollama: 'ollama' };
 const isCli = (p) => p.endsWith('-cli');
 // Views: the dashboard plus focused Settings pages.
-const VIEWS = ['dashboard', 'providers', 'connections', 'github', 'spam', 'roadmap', 'account'];
+const VIEWS = ['dashboard', 'providers', 'connections', 'github', 'spam', 'followups', 'roadmap', 'account'];
 const fromHash = () => { const k = location.hash.slice(1); return k === 'logins' ? 'providers' : VIEWS.includes(k) ? k : 'dashboard'; };
 let view = fromHash();
 function go(v) {
@@ -546,7 +546,7 @@ function sitesTab() {
     h('button', { type: 'button', class: 'tadd' + (view === 'dashboard' && sel.add ? ' on' : ''), onclick: () => { sel = { id: sel.id, section: sel.section, add: true }; go('dashboard'); } }, '+ Add assistant'),
     ...state.sites.map(treeNode),
     state.sites.length ? null : h('div', { class: 'empty' }, 'No assistants yet.'));
-  const panel = view === 'providers' ? providersView() : view === 'connections' ? connectionsView() : view === 'github' ? githubView() : view === 'spam' ? spamView() : view === 'roadmap' ? roadmapView() : view === 'account' ? accountView() : sel.add ? [h('h2', null, 'Add assistant'), ...addPanel()]
+  const panel = view === 'providers' ? providersView() : view === 'connections' ? connectionsView() : view === 'github' ? githubView() : view === 'spam' ? spamView() : view === 'followups' ? followupsView() : view === 'roadmap' ? roadmapView() : view === 'account' ? accountView() : sel.add ? [h('h2', null, 'Add assistant'), ...addPanel()]
     : [h('h2', null, h('span', { class: 'grow' }, `${site.id} · ${(SECTIONS.find(([k]) => k === sel.section) || [0, ''])[1]}`),
         h('span', { class: 'pill ' + (site.disabled ? 'off' : 'on') }, site.disabled ? 'disabled' : 'active'),
         h('span', { class: 'pill tone-' + site.provider }, providerLabel(site.provider))),
@@ -1141,6 +1141,87 @@ function spamView() {
         h('li', null, 'Filtered messages and the decision stay in Activity and the GitHub chat transcripts.')))];
 }
 
+/* ---------- Inactivity follow-ups (src/followups.js) ---------- */
+let fu = null;
+const FU_REASONS = { customer_replied: 'Customer replied', admin: 'Cancelled by admin', disabled: 'Turned off', expired: 'Missed (too late)', quiet_hours: 'Quiet hours', spam_filter: 'Spam filter', session_reset: 'Session reset', already_followed_up: 'Already followed up', no_history: 'No history', concluded: 'Concluded / declined', ai_declined: 'AI skipped', knowledge_fallback: 'No useful answer', unsafe_contact_request: 'Blocked: asked for contact', unsafe_offer: 'Blocked: offer', generation_timeout: 'AI timeout', delivery_unconfirmed: 'Delivery unconfirmed', ai_error: 'AI error', rate_limited: 'Rate limited', caller_skipped: 'Skipped by caller', session_closed: 'Chat closed', staff_claimed: 'Staff handling', human_queue: 'Human queue', opted_out: 'Opted out', no_consent: 'No consent', newer_message: 'Newer message', not_found: 'Conversation gone', send_failed: 'Send failed' };
+const fuWhy = (r) => FU_REASONS[r] || words(r);
+
+function followupsView() {
+  if (!fu) { api('/followups').then((d) => { fu = d; if (view === 'followups') render(); }).catch((e) => { fu = { error: e.message }; if (view === 'followups') render(); }); return [h('h2', null, 'Follow-ups'), h('p', { class: 'muted' }, 'Loading…')]; }
+  if (fu.error) return [h('h2', null, 'Follow-ups'), h('div', { class: 'notice err' }, fu.error)];
+  const set = fu.settings || {}; const st = fu.stats || {};
+  const box = (on) => { const c = h('input', { type: 'checkbox', style: 'width:auto;height:auto;min-height:0;margin:0 6px 0 0' }); c.checked = on; return c; };
+  const check = (c, text) => h('label', { class: 'check', style: 'display:flex;align-items:center;font-weight:500;margin:2px 0' }, c, text);
+  const num = (v, min, max, w = '5em') => h('input', { type: 'number', min, max, value: String(v ?? ''), style: `width:${w}` });
+  const enabled = box(set.enabled === true), chat = box(set.channels?.chat !== false), sms = box(set.channels?.sms !== false);
+  const minutes = num(set.minutes, 1, 240);
+  const quietOn = box(set.quiet?.enabled !== false);
+  const qStart = h('input', { type: 'time', value: set.quiet?.start || '21:00' }), qEnd = h('input', { type: 'time', value: set.quiet?.end || '08:00' });
+  const tz = h('input', { value: set.quiet?.timezone || 'America/New_York', placeholder: 'America/New_York' });
+  const rows = state.sites.map((x) => {
+    const a = (set.assistants || {})[x.id] || {};
+    return { id: x.id, on: box(a.enabled !== false), chat: box(a.chat !== false), sms: box(a.sms !== false), min: num(a.minutes || '', 0, 240, '4.5em') };
+  });
+  rows.forEach((r) => r.min.setAttribute('placeholder', String(set.minutes || 5)));
+  const save = h('form', { onsubmit: (e) => {
+    e.preventDefault();
+    const body = { enabled: enabled.checked, minutes: Number(minutes.value), channels: { chat: chat.checked, sms: sms.checked },
+      quiet: { enabled: quietOn.checked, start: qStart.value, end: qEnd.value, timezone: tz.value.trim() },
+      assistants: Object.fromEntries(rows.map((r) => [r.id, { enabled: r.on.checked, chat: r.chat.checked, sms: r.sms.checked, minutes: Number(r.min.value) || 0 }])) };
+    run(async () => { fu = await api('/followups/settings', 'PUT', body); }, 'Follow-ups saved');
+  } },
+    h('div', { class: 'row' },
+      h('div', null, check(enabled, 'Send inactivity follow-ups'), check(chat, 'Website chat'), check(sms, 'SMS'),
+        field('Minutes after the last AI answer', minutes)),
+      h('div', null, check(quietOn, 'Quiet hours (no follow-ups)'),
+        h('div', { class: 'row' }, field('From', qStart), field('To', qEnd)), field('Time zone', tz))),
+    h('div', { class: 'tblwrap' }, h('table', { class: 'tbl' },
+      h('thead', null, h('tr', null, ['Assistant', 'On', 'Chat', 'SMS', 'Minutes'].map((c) => h('th', null, c)))),
+      h('tbody', null, rows.map((r) => h('tr', null, h('td', null, r.id), h('td', null, r.on), h('td', null, r.chat), h('td', null, r.sms), h('td', null, r.min)))))),
+    h('button', { type: 'submit' }, 'Save'));
+
+  const who = (x) => h('td', null, `${x.site} · ${x.channel}`, h('div', { class: 'meta' }, [x.visitor || (x.conversationKey ? '+' + String(x.conversationKey).split('|').pop() : x.sessionId != null ? `session #${x.sessionId}` : ''), x.assistant && x.assistant !== x.site ? `→ ${x.assistant}` : ''].filter(Boolean).join(' ')));
+  const open = (fu.open || []).length ? h('div', { class: 'tblwrap' }, h('table', { class: 'tbl' },
+    h('thead', null, h('tr', null, ['Conversation', 'Status', 'Due', ''].map((c) => h('th', null, c)))),
+    h('tbody', null, fu.open.map((x) => h('tr', null, who(x),
+      h('td', null, h('span', { class: 'pill off' }, x.status), x.text ? h('div', { class: 'meta' }, x.text) : null),
+      h('td', null, new Date(x.dueAt).toLocaleTimeString()),
+      h('td', null, h('button', { type: 'button', class: 'danger', onclick: () => run(async () => { fu = await api('/followups/cancel', 'POST', { id: x.id }); }, 'Cancelled') }, 'Cancel')))))))
+    : h('p', { class: 'muted' }, 'None pending.');
+  const done = (fu.done || []).length ? h('div', { class: 'tblwrap' }, h('table', { class: 'tbl' },
+    h('thead', null, h('tr', null, ['Conversation', 'Result', 'Message', 'When'].map((c) => h('th', null, c)))),
+    h('tbody', null, fu.done.slice(0, 100).map((x) => h('tr', null, who(x),
+      h('td', null, h('span', { class: 'pill ' + (x.status === 'sent' ? 'on' : 'off') }, x.status), h('div', { class: 'meta' }, x.status === 'sent' ? (x.responded ? `replied${x.outcome ? ' · ' + x.outcome : ''}` : 'no reply') : fuWhy(x.reason))),
+      h('td', null, x.text || '—', x.model ? h('div', { class: 'meta' }, `${x.model}${x.tokens ? ` · ${x.tokens} tokens` : ''}`) : null),
+      h('td', null, new Date(x.updatedAt).toLocaleString()))))))
+    : h('p', { class: 'muted' }, 'Nothing yet.');
+  const skipped = Object.entries(st.skipped || {}).map(([k, n]) => `${fuWhy(k)} ${n}`).join(' · ');
+  const cancelled = Object.entries(st.cancelled || {}).map(([k, n]) => `${fuWhy(k)} ${n}`).join(' · ');
+  return [h('h2', null, h('span', { class: 'grow' }, 'Follow-ups'), h('span', { class: 'pill ' + (set.enabled ? 'on' : 'off') }, set.enabled ? (fu.quietNow ? 'quiet hours' : 'on') : 'off')),
+    h('div', { class: 'facts' },
+      field('Scheduled', h('span', null, String(st.scheduled || 0))),
+      field('AI calls', h('span', null, String(st.aiCalls || 0))),
+      field('Tokens', h('span', null, String((st.inputTokens || 0) + (st.outputTokens || 0)))),
+      field('Sent', h('span', null, String(st.sent || 0))),
+      field('Replied', h('span', null, `${st.responded || 0}${st.responseRate != null ? ` (${st.responseRate}%)` : ''}`)),
+      field('Leads · handoffs after', h('span', null, `${st.leads || 0} · ${st.handoffs || 0}`)),
+      field('Since', h('span', null, st.since ? new Date(st.since).toLocaleString() : '—'))),
+    skipped ? h('p', { class: 'muted' }, 'Skipped: ' + skipped) : null,
+    cancelled ? h('p', { class: 'muted' }, 'Cancelled: ' + cancelled) : null,
+    h('div', { class: 'actions' },
+      h('button', { type: 'button', onclick: () => run(async () => { fu = await api('/followups'); }) }, 'Refresh'),
+      h('button', { type: 'button', onclick: () => { if (confirm('Reset the statistics?')) run(async () => { fu = await api('/followups/stats/reset', 'POST', {}); }, 'Statistics reset'); } }, 'Reset statistics')),
+    h('h3', null, 'Pending'), open,
+    h('h3', null, 'Settings'), h('div', { class: 'acct' }, save),
+    h('h3', null, 'Recent'), done,
+    h('details', null, h('summary', null, 'How it works'),
+      h('ul', null,
+        h('li', null, 'After an AI answer, one follow-up is scheduled for the conversation. Any customer message cancels it. At most one is sent per conversation (SMS: per session).'),
+        h('li', null, 'Checked before any AI call: on/off, quiet hours, spam filter, session reset, declined or finished conversations. AJOps then checks chat still open, staff handling, human queue, opt-out and newer messages, and checks again just before sending.'),
+        h('li', null, 'The active assistant writes one short line from the conversation, or skips. Lines asking for contact details or mentioning offers are dropped.'),
+        h('li', null, 'Sent follow-ups appear in Activity and the GitHub chat transcript. A handoff to a person never schedules one.')))];
+}
+
 let gh = null;
 let ghTags = null;   // [{ name, commit, url }] or { error }
 const ghHistory = {};  // assistant id -> 'loading' | [{ sha, date, author, message, url }] | { error }
@@ -1281,7 +1362,7 @@ function topbar() {
   menu.append(
     h('button', { type: 'button', 'aria-haspopup': 'menu', onclick: () => menu.classList.toggle('open') }, '⚙ Settings', badge && ' ', badge),
     h('div', { class: 'drop' }, h('div', { class: 'drop-in', role: 'menu' },
-      item('dashboard', 'Dashboard'), item('providers', 'AI Providers', updates ? h('span', { class: 'pill bad', style: 'margin-left:6px' }, `${updates} update${updates === 1 ? '' : 's'}`) : null), item('connections', 'Connections'), item('github', 'GitHub sync'), item('spam', 'Spam filter'), item('roadmap', 'Roadmap'), h('hr'), item('account', 'Account'))));
+      item('dashboard', 'Dashboard'), item('providers', 'AI Providers', updates ? h('span', { class: 'pill bad', style: 'margin-left:6px' }, `${updates} update${updates === 1 ? '' : 's'}`) : null), item('connections', 'Connections'), item('github', 'GitHub sync'), item('spam', 'Spam filter'), item('followups', 'Follow-ups'), item('roadmap', 'Roadmap'), h('hr'), item('account', 'Account'))));
   return h('header', { class: 'topbar' },
     h('h1', null, h('a', { href: location.pathname, title: 'Dashboard', onclick: (e) => { e.preventDefault(); sel.add = false; go('dashboard'); } }, 'AJMCP Admin')),
     h('span', { class: 'who' }, `v${state.version} · ${state.user}`),

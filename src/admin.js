@@ -89,7 +89,7 @@ function readCookie(req, name) {
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export function createAdmin({ config, store, stats, activity, convs = null, filter = null, fetchFn = fetch, readBody, github = null }) {
+export function createAdmin({ config, store, stats, activity, convs = null, filter = null, followups = null, fetchFn = fetch, readBody, github = null }) {
   const freebuff = new FreebuffTerminal(config);
   // Sessions survive restarts and deploys: they are kept (hashed) in DATA_DIR/sessions.json. Each one is
   // tied to the current admin password, so a password change or --reset-admin signs everything out.
@@ -326,6 +326,20 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
       }
       if (method === 'POST' && path === '/admin/api/spam/delete') { filter.remove(String(body.key || '')); return send(res, 200, view()); }
       if (method === 'POST' && path === '/admin/api/spam/stats/reset') { filter.resetStats(); return send(res, 200, view()); }
+      throw new AdminError('not_found', 404);
+    }
+    // Inactivity follow-ups (src/followups.js): settings (global, per channel, per assistant, quiet hours), pending and
+    // finished items, manual cancel, statistics.
+    if (path.startsWith('/admin/api/followups')) {
+      if (!followups) throw new AdminError('followups_unavailable', 503);
+      if (method === 'GET' && path === '/admin/api/followups') return send(res, 200, followups.view());
+      const body = (await readBody(req, 64_000)) || {};
+      if (method === 'PUT' && path === '/admin/api/followups/settings') { followups.updateSettings(body); return send(res, 200, followups.view()); }
+      if (method === 'POST' && path === '/admin/api/followups/cancel') {
+        if (!followups.cancel(String(body.id || ''))) throw new AdminError('followup_not_pending', 409);
+        return send(res, 200, followups.view());
+      }
+      if (method === 'POST' && path === '/admin/api/followups/stats/reset') { followups.resetStats(); return send(res, 200, followups.view()); }
       throw new AdminError('not_found', 404);
     }
     if (method === 'GET' && path === '/admin/api/sessions') return send(res, 200, { sessions: convs ? convs.list().sort((a, b) => b.updatedAt - a.updatedAt) : [] });

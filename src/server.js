@@ -4,7 +4,8 @@ import { identityForBearer, authorizeSite } from './auth.js';
 import { Limiter } from './limits.js';
 import { InputError } from './provider.js';
 import { describeModel } from './master.js';
-import { runChat } from './chat.js';
+import { runChat, runFollowup } from './chat.js';
+import { FollowupStore, ID_RE as FOLLOWUP_ID_RE, cleanHistory } from './followups.js';
 import { routeChat, ConversationStore, KEY_RE } from './routing.js';
 import { LeadLimiter } from './leads.js';
 import { runAgent, installedToolVersions } from './agents.js';
@@ -102,6 +103,9 @@ function filterMeta(site, body) {
     label
   };
 }
+/** The follow-up id of a conversation: the filter's id plus the caller's website (siteUuid), see FollowupStore.key. */
+const followupSiteUuid = (body) => (/^[A-Za-z0-9-]{8,100}$/.test(String(body.siteUuid || '')) ? String(body.siteUuid) : '');
+const followupKey = (meta, body) => FollowupStore.key({ ...meta, siteUuid: followupSiteUuid(body) });
 const filterSender = (body) => { const v = body.visitor && typeof body.visitor === 'object' ? body.visitor : {}; return { phone: String(v.phone || ''), email: String(v.email || '') }; };
 
 function chatContext(body, sessionId) {
@@ -124,7 +128,7 @@ function chatContext(body, sessionId) {
   };
 }
 
-export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAgent, mcpHandler = handleMcp, toolVersions = installedToolVersions, store = new SettingsStore(config) } = {}) {
+export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAgent, mcpHandler = handleMcp, toolVersions = installedToolVersions, store = new SettingsStore(config), followupStore = null } = {}) {
   const limiter = new Limiter(config);
   const stats = new Stats();
   const activity = new ActivityLog();
@@ -134,6 +138,11 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
   // Pre-AI spam / solicitation / abuse filter (src/filter.js): every customer message passes through it first.
   const filter = new SpamFilter(config.dataDir);
   filter.load();
+  // Inactivity follow-ups (src/followups.js): scheduled after AI answers, generated here, delivered by the caller.
+  const followups = followupStore || new FollowupStore(config.dataDir);
+  if (!followupStore) followups.load();
+  // Server-side follow-up eligibility: the spam filter's verdict and, for SMS, the routing session still being the same.
+  const followupDeps = { filterStatus: (key) => filter.statusOf(key), sessionStartOf: (site, key) => (convs.get(site, key) || {}).sessionStart || null };
   // The admin UI exists only when ADMIN_USER / ADMIN_PASSWORD_HASH are configured (see DATA_DIR).
   // Two-way GitHub sync of assistants: every saved change is queued for a commit (an import that came FROM
   // GitHub is skipped; it would only find identical files anyway).
@@ -141,7 +150,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
   store.onSitesChanged = (ids, reason) => { if (reason !== 'github') github.queuePush(ids, reason); };
   github.start();   // periodic GitHub check + pull (Settings › GitHub sync › Check GitHub every)
   const admin = config.adminUser
-    ? createAdmin({ config, store, stats, activity, convs, filter, fetchFn, readBody, github })
+    ? createAdmin({ config, store, stats, activity, convs, filter, followups, fetchFn, readBody, github })
     : null;
   return http.createServer(async (req, res) => {
     const id = randomUUID();
@@ -206,7 +215,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
         return json(res, status, {
           version: APP_VERSION, id: identity.id,
           kind: identity.kind, provider: effective?.provider || null, model: effective?.model || null,
-          endpoints: ['/v1/chat', '/v1/ajcore/reply', '/v1/assistant', '/mcp'],
+          endpoints: ['/v1/chat', '/v1/ajcore/reply', '/v1/assistant', '/v1/followups', '/mcp'],
           agentsEnabled: identity.kind === 'admin' && config.enableAgentJobs
         }, id);
       }
@@ -243,8 +252,62 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
           status = 200; return json(res, status, { ok: filter.setStatus(SpamFilter.key(meta), body.status, meta) }, id);
         }
         if (typeof body.message !== 'string' || !body.message.trim()) { status = 400; return json(res, status, { error: 'invalid_message' }, id); }
+        // A customer message is arriving on this conversation: a pending follow-up is cancelled now (the filter itself stays read-only).
+        followups.customerActivity(followupKey(meta, body));
         const decision = filter.check({ text: body.message, sender: filterSender(body), meta, dryRun: true });
         status = 200; return json(res, status, { action: decision.action, kind: decision.kind, reason: decision.reason }, id);
+      }
+      // Inactivity follow-ups for the caller's own conversations (see src/followups.js for the flow).
+      if (req.method === 'POST' && path.startsWith('/v1/followups/')) {
+        const site = authorizeSite(identity);
+        if (!site) { status = 403; return json(res, status, { error: 'site_token_required' }, id); }
+        const body = (await readBody(req, 64_000)) || {};
+        note.purpose = 'followup';
+        if (path === '/v1/followups/due') { status = 200; return json(res, status, { items: followups.due(site.id, followupDeps, 20, followupSiteUuid(body)) }, id); }
+        const m = /^\/v1\/followups\/([a-f0-9]{16})\/(generate|result|skip)$/.exec(path);
+        if (!m || !FOLLOWUP_ID_RE.test(m[1])) { status = 404; return json(res, status, { error: 'not_found' }, id); }
+        const [, fid, op] = m;
+        if (op === 'generate') {
+          const peek = followups.items.get(fid);
+          const history = cleanHistory(body.history, { since: peek && peek.channel === 'sms' ? peek.sessionStart || 0 : 0 });
+          const claimed = followups.claim(fid, site.id, history, followupDeps);
+          if (claimed.error) { status = 404; note.error = claimed.error; return json(res, status, { error: claimed.error }, id); }
+          if (claimed.skip) { status = 200; note.filtered = `followup:${claimed.skip}`; return json(res, status, { skip: claimed.skip }, id); }
+          const it = claimed.it;
+          // The conversation's active assistant answers (SMS can be routed away from the token's own assistant).
+          const usable = (sid) => config.sites.find((x) => x.id === sid && !x.disabled);
+          const active = (it.channel === 'sms' && it.conversationKey && usable((convs.get(site.id, it.conversationKey) || {}).active)) || usable(it.assistant) || site;
+          Object.assign(note, describeModel(active, config), { channel: it.channel, assistant: active.id });
+          if (it.sessionId != null) note.sessionId = it.sessionId;
+          if (it.conversationKey) note.conversationKey = it.conversationKey;
+          const slot = limiter.acquire(identity);
+          if (!slot.ok) { followups.generated(it, { text: null, reason: 'rate_limited' }); status = slot.status; note.error = slot.code; return json(res, status, { error: slot.code }, id); }
+          try {
+            const out = await runFollowup({ site: active, history, channel: it.channel, minutes: it.minutes, config, fetchFn });
+            note.provider = out.provider; note.model = out.model;
+            const ready = followups.generated(it, { ...out, history });
+            stats.ok(site.id);
+            status = 200;
+            if (!ready) { note.filtered = `followup:${out.reason || it.reason || 'cancelled'}`; return json(res, status, { skip: out.reason || it.reason || 'cancelled' }, id); }
+            return json(res, status, { text: ready.text, assistant: active.id }, id);
+          } catch (error) {
+            followups.generated(it, { text: null, reason: 'ai_error' });
+            stats.fail(site.id, error.code || error.message);
+            throw error;
+          } finally { slot.release(); }
+        }
+        const out = followups.result(fid, site.id, op === 'skip' ? 'skipped' : body.status === 'sent' ? 'sent' : 'skipped', body.reason);
+        if (out.error) { status = out.error === 'not_found' ? 404 : 409; note.error = out.error; return json(res, status, { error: out.error }, id); }
+        const it = out.it;
+        Object.assign(note, { channel: it.channel, assistant: it.assistant, provider: it.provider, model: it.model });
+        if (it.sessionId != null) note.sessionId = it.sessionId;
+        if (it.conversationKey) note.conversationKey = it.conversationKey;
+        if (it.status === 'sent') {
+          // Kept in the conversation's own transcript (Activity + the same GitHub chat file as the rest of the conversation).
+          if (it.visitor) note.visitor = it.visitor;
+          note.transcript = [...(it.history || []), { role: 'tool', name: 'followup', content: `Inactivity follow-up after ${it.minutes} min without a reply` }, { role: 'assistant', content: it.text }];
+        } else note.filtered = `followup:${it.reason}`;
+        status = 200; return json(res, status, { ok: true, status: it.status }, id);
       }
       if (req.method === 'POST' && (path === '/v1/chat' || path === '/v1/ajcore/reply')) {
         const site = authorizeSite(identity);
@@ -278,6 +341,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
             // the decision stay in Activity and the GitHub transcript.
             if (ajcore) {
               const meta = filterMeta(site, body);
+              followups.customerActivity(followupKey(meta, body));   // the customer replied: no follow-up now
               const decision = filter.check({ text: body.message, sender: context.visitor, meta });
               if (decision.action !== 'pass') {
                 stats.ok(site.id);
@@ -307,6 +371,16 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
             note.filtered = decision.action === 'filter' ? `suspended:${decision.kind}` : 'ai_flagged';
           }
           if (Array.isArray(note.transcript)) note.transcript.push({ role: 'assistant', content: reply.text });
+          // Inactivity follow-up: an answered turn (a lead or a handoff right after a follow-up counts as its outcome); a plain
+          // AI answer schedules one. A handoff (waiting for a person), an abuse flag or an empty reply never does.
+          if (ajcore) {
+            const meta = filterMeta(site, body);
+            const fkey = followupKey(meta, body);
+            followups.outcome(fkey, { lead: Boolean(reply.lead), handoff: reply.handoff !== undefined });
+            if (reply.text && reply.handoff === undefined && !reply.abuse) {
+              followups.schedule({ site: site.id, assistant: reply.assistant || site.id, channel: meta.channel, sessionId: meta.sessionId, conversationKey: meta.conversationKey, siteUuid: followupSiteUuid(body), sessionStart: reply.sessionStart || null, visitor: note.visitor || meta.label });
+            }
+          }
           return json(res, status, {
             requestId: id, site: site.id,
             ...(ajcore ? { sessionId: ajcore.sessionId, reply: reply.text, senderName: 'AJMCP AI' } : { reply: reply.text }),
@@ -363,7 +437,8 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
       // Only the API routes matter here; browser page loads, favicon and probes would only add noise.
       // A successful /v1/filter/check is a read-only verdict polled by AJOps (no AI, nothing saved): it would bury the real
       // rows, so only a failed one is listed.
-      const quietCheck = path === '/v1/filter/check' && entry.status < 400;
+      // Same for the follow-up poll (/v1/followups/due, every 30 s): only generate/result rows matter.
+      const quietCheck = (path === '/v1/filter/check' || path === '/v1/followups/due') && entry.status < 400;
       if ((path.startsWith('/v1/') || path === '/mcp' || isAssistantMcp || path === '/github/webhook') && !quietCheck) activity.add(entry);
       // Optional (GitHub sync › "Also save chat transcripts"): one file per conversation, batched commits.
       if (Array.isArray(entry.transcript) && entry.transcript.length) github.queueChat(entry);
