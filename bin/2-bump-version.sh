@@ -27,28 +27,26 @@ MINOR="${BASH_REMATCH[2]}"
 PATCH="${BASH_REMATCH[3]}"
 echo ""
 echo "AJMCP version: $CURRENT"
-echo "  1) Patch  $MAJOR.$MINOR.$((PATCH+1)) [default]"
-echo "  2) Minor  $MAJOR.$((MINOR+1)).0"
-echo "  3) Major  $((MAJOR+1)).0.0"
-echo "  4) Custom"
-echo "  5) No bump (commit only)"
+echo "  1. Patch (default)  $MAJOR.$MINOR.$((PATCH+1))"
+echo "  2. Minor            $MAJOR.$((MINOR+1)).0"
+echo "  3. Major            $((MAJOR+1)).0.0"
+echo "  4. No bump (commit/push only)"
 AUTO="${AJMCP_BUMP:-}"
 if [[ -n "$AUTO" ]]; then
   case "$AUTO" in
-    patch) CHOICE=1 ;; minor) CHOICE=2 ;; major) CHOICE=3 ;; none|no|nobump|no-bump) CHOICE=5 ;;
+    minor) CHOICE=2 ;; patch) CHOICE=1 ;; major) CHOICE=3 ;; none|no|nobump|no-bump) CHOICE=4 ;;
     *) echo "ERROR: AJMCP_BUMP must be patch, minor, major or none." >&2; exit 2 ;;
   esac
   echo "AJMCP_BUMP=$AUTO -> choice $CHOICE (no prompt)"
 else
-  read -r -p "Choose [1-5, Enter=patch]: " CHOICE
+  read -r -p "Choice [1]: " CHOICE
   CHOICE="${CHOICE:-1}"
 fi
 case "$CHOICE" in
   1) NEXT="$MAJOR.$MINOR.$((PATCH+1))" ;;
   2) NEXT="$MAJOR.$((MINOR+1)).0" ;;
   3) NEXT="$((MAJOR+1)).0.0" ;;
-  4) read -r -p "New version X.Y.Z: " NEXT ;;
-  5) NEXT="$CURRENT" ;;
+  4) NEXT="$CURRENT" ;;
   *) echo "ERROR: Invalid choice" >&2; exit 2 ;;
 esac
 [[ "$NEXT" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "ERROR: Invalid version" >&2; exit 2; }
@@ -65,8 +63,7 @@ if [[ -n "$(git status --porcelain)" ]]; then
   if [[ "$NEXT" != "$CURRENT" ]]; then
     git commit -m "$(with_skip_ci "chore: bump AJMCP to v$NEXT")"
   else
-    if [[ -n "$AUTO" ]]; then MESSAGE=""; else read -r -p "Commit message [chore: update AJMCP]: " MESSAGE; fi
-    git commit -m "$(with_skip_ci "${MESSAGE:-chore: update AJMCP}")"
+    git commit -m "$(with_skip_ci "chore: update AJMCP")"
   fi
 else
   echo "Nothing to commit."
