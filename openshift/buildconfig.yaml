@@ -18,9 +18,9 @@ spec:
       dockerfilePath: Containerfile
       noCache: true
       buildArgs:
-        - { name: CODEX_VERSION, value: "0.167.1" }
-        - { name: CLAUDE_VERSION, value: "2.1.322" }
-        - { name: COPILOT_VERSION, value: "1.0.112" }
-        - { name: FREEBUFF_VERSION, value: "0.2.36" }
+        - { name: CODEX_VERSION, value: "0.175.0" }
+        - { name: CLAUDE_VERSION, value: "2.1.341" }
+        - { name: COPILOT_VERSION, value: "1.0.124" }
+        - { name: FREEBUFF_VERSION, value: "0.2.38" }
   output:
     to: { kind: ImageStreamTag, name: "ajmcp-server:latest" }

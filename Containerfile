@@ -10,10 +10,10 @@ RUN npm install --omit=dev --no-audit --no-fund
 # Version each CLI independently via build arguments. All are installed in one runtime image.
 FROM node:22-bookworm-slim
 
-ARG CODEX_VERSION=0.167.1
-ARG CLAUDE_VERSION=2.1.322
-ARG COPILOT_VERSION=1.0.112
-ARG FREEBUFF_VERSION=0.2.36
+ARG CODEX_VERSION=0.175.0
+ARG CLAUDE_VERSION=2.1.341
+ARG COPILOT_VERSION=1.0.124
+ARG FREEBUFF_VERSION=0.2.38
 # Google Antigravity CLI (agy). Installed by default; opt out with --build-arg INSTALL_ANTIGRAVITY=false. Google ships it only through an installer script that
 # self-updates, so unlike Codex and Claude it cannot be pinned to a version here.
 ARG INSTALL_ANTIGRAVITY=true
