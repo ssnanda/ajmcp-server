@@ -129,6 +129,7 @@ export async function routeChat({ entry, convs, key, messages, context, config, 
 
   const ask = (site, arrivedFrom) => runChat({ site, messages, context: { ...context, routing: routingFor(config, site, arrivedFrom) }, config, fetchFn, limiter });
   let result = await ask(active, null);
+  const modelFailures = [...(result.modelFailures || [])];
   let routed;
 
   if (result.transfer) {
@@ -146,11 +147,17 @@ export async function routeChat({ entry, convs, key, messages, context, config, 
       routed = { from, to: dest.id, reason };
       log(`transferred:${from}->${dest.id}`);
       // The new assistant answers this same message. A second transfer in the same turn is ignored.
-      try { result = await ask(dest, { from, reason }); }
-      catch (error) { state.active = from; active = usable(config, from) || entry; routed = undefined; convs.set(entry.id, key, state); throw error; }
+      try {
+        result = await ask(dest, { from, reason });
+        modelFailures.push(...(result.modelFailures || []));
+      }
+      catch (error) {
+        if (modelFailures.length) error.modelFailures = [...modelFailures, ...(error.modelFailures || [])];
+        state.active = from; active = usable(config, from) || entry; routed = undefined; convs.set(entry.id, key, state); throw error;
+      }
     }
   }
   convs.set(entry.id, key, state);
   const { transfer, ...answer } = result;
-  return { ...answer, assistant: active.id, sessionStart: state.sessionStart || null, ...(routed ? { routed } : {}) };
+  return { ...answer, ...(modelFailures.length ? { modelFailures } : {}), assistant: active.id, sessionStart: state.sessionStart || null, ...(routed ? { routed } : {}) };
 }

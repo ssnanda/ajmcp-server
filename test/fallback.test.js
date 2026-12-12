@@ -32,6 +32,10 @@ test('moves down the order until one answers, and says what failed', async () =>
   const reply = await withFallback(site, setup(), failing({ 'claude-cli': 'cli_usage_limit', 'copilot-cli': 'cli_failed' }, seen));
   assert.equal(reply.provider, 'nvidia');
   assert.equal(reply.fallback, 'claude-cli (cli_usage_limit) → copilot-cli (cli_failed)');
+  assert.deepEqual(reply.modelFailures, [
+    { provider: 'claude-cli', model: 'opus', code: 'cli_usage_limit' },
+    { provider: 'copilot-cli', model: 'default', code: 'cli_failed' },
+  ]);
   assert.equal(seen[0][1], ATTEMPT_MS);
 });
 
@@ -50,7 +54,8 @@ test('a failed AI is skipped for a while, then tried first again', async () => {
 
 test('all failing throws the first error; no order keeps the normal time limit', async () => {
   const all = { 'claude-cli': 'cli_login_expired', 'copilot-cli': 'cli_failed', nvidia: 'provider_request_failed' };
-  await assert.rejects(withFallback(site, setup(), failing(all)), (e) => e.code === 'cli_login_expired' && /nvidia/.test(e.fallback));
+  await assert.rejects(withFallback(site, setup(), failing(all)), (e) => e.code === 'cli_login_expired' && /nvidia/.test(e.fallback)
+    && e.modelFailures.length === 3 && e.modelFailures[2].provider === 'nvidia');
   const seen = [];
   await withFallback(site, setup({ fallback: [] }), failing({}, seen));
   assert.equal(seen[0][1], undefined);

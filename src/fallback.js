@@ -14,6 +14,10 @@ const MINUTE = 60_000;
 const LONG = new Set(['cli_usage_limit', 'cli_login_expired', 'provider_out_of_credit', 'provider_auth_failed', 'provider_not_configured', 'cli_unavailable']);
 const health = new Map(); // "provider|model" -> { provider, code, at, until }; in memory only
 const keyOf = (site) => `${site.provider}|${site.model || ''}`;
+const modelOf = (site, config) => site.model
+  || (site.provider === 'openai' ? config.openaiModel : site.provider === 'anthropic' ? config.anthropicModel : site.provider === 'nvidia' ? config.nvidiaModel : site.provider === 'ollama' ? config.ollamaModel : '')
+  || 'default';
+const publicFailure = (site, error, config) => ({ provider: site.provider, model: modelOf(site, config), code: error.code });
 
 export function noteFailure(site, code, now = Date.now()) {
   if (code === 'busy') return; // our own concurrency cap, says nothing about the AI
@@ -73,7 +77,7 @@ export async function withFallback(site, config, call, { now = Date.now } = {}) 
     try {
       const reply = await call(candidate, limit ? { ...config, maxCallMs: limit } : config);
       noteSuccess(candidate);
-      return trail() ? { ...reply, fallback: trail() } : reply;
+      return trail() ? { ...reply, fallback: trail(), modelFailures: failed.map((item) => publicFailure(item.site, item.error, config)) } : reply;
     } catch (error) {
       if (!error || typeof error.code !== 'string' || error.name === 'InputError') throw error;
       noteFailure(candidate, error.code, now());
@@ -82,6 +86,7 @@ export async function withFallback(site, config, call, { now = Date.now } = {}) 
     }
   }
   const { error } = failed[0];
+  error.modelFailures = failed.map((item) => publicFailure(item.site, item.error, config));
   if (failed.length > 1) error.fallback = trail();
   throw error;
 }

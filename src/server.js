@@ -385,6 +385,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
             requestId: id, site: site.id,
             ...(ajcore ? { sessionId: ajcore.sessionId, reply: reply.text, senderName: 'AJMCP AI' } : { reply: reply.text }),
             provider: reply.provider, model: reply.model, usage: reply.usage,
+            ...(Array.isArray(reply.modelFailures) && reply.modelFailures.length ? { modelFailures: reply.modelFailures } : {}),
             ...(reply.lead ? { lead: reply.lead } : {}), ...(reply.leadError ? { leadError: reply.leadError } : {}),
             ...(reply.handoff !== undefined ? { handoff: reply.handoff } : {}),
             ...(reply.assistant ? { assistant: reply.assistant } : {}), ...(reply.routed ? { routed: reply.routed } : {})
@@ -430,7 +431,12 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
         : 'internal_error';
       note.error = note.error || message;
       if (error.fallback) note.fallback = error.fallback; // every AI in the order failed
-      return json(res, status, { error: message, requestId: id }, id);
+      return json(res, status, {
+        error: message, requestId: id,
+        ...((path === '/v1/ajcore/reply' || path === '/v1/chat') && Array.isArray(error.modelFailures) && error.modelFailures.length
+          ? { modelFailures: error.modelFailures }
+          : {})
+      }, id);
     } finally {
       if (live) activity.end(live);
       // Transcripts stay in the in-memory admin audit only; ordinary container logs contain metadata, never text or credentials.
