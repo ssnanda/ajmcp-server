@@ -108,6 +108,12 @@ details.add > div { padding: 0 12px 12px; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; width: fit-content; }
 .seg button { border: 0; border-radius: 0; padding: 8px 18px; background: transparent; font-weight: 600; }
 .seg button.on { background: var(--violet); color: #fff; }
+.fborder { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+.fborder select { width: auto; padding: 4px 8px; }
+.fbstep { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 10px; font-weight: 600; }
+.fbstep.main { border-color: var(--violet); }
+.fbstep b { color: var(--muted); }
+.fbtn { padding: 2px 7px; min-width: 0; line-height: 1.2; }
 .mrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .mrow input { min-width: 260px; }
 .notice { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); margin-bottom: 14px; background: var(--card); box-shadow: var(--shadow); }
 .notice.err { border-color: var(--red); color: var(--red); }

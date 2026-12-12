@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { tokenHash } from './auth.js';
 import { LIMITS } from './knowledge.js';
-import { MASTER_PROVIDERS, emptyMaster } from './master.js';
+import { MASTER_PROVIDERS, DEFAULT_FALLBACK_ORDER, emptyMaster } from './master.js';
 import { siteToPackage } from './package.js';
 
 export class StoreError extends Error {
@@ -101,8 +101,9 @@ function cleanGithubStatus(raw = {}) {
   return out;
 }
 
-// The master switch as stored: '' (off) or one of claude | codex | antigravity, with an optional model per provider.
-function cleanMaster(input) {
+// The master switch as stored: '' (off) or one of MASTER_PROVIDERS, an optional model per provider, and the fallback order
+// ([] = no fallback). An input without an order (older settings file, or a client that only flips the switch) keeps `order`.
+function cleanMaster(input, order = DEFAULT_FALLBACK_ORDER) {
   const provider = String(input?.provider ?? '').trim().toLowerCase();
   if (provider && !MASTER_PROVIDERS.includes(provider)) throw new StoreError('invalid_master_provider');
   const models = emptyMaster().models;
@@ -111,7 +112,9 @@ function cleanMaster(input) {
     if (m && !MODEL_RE.test(m)) throw new StoreError('invalid_model');
     models[p] = m;
   }
-  return { provider, models };
+  const fallback = input?.fallback === undefined ? order : input.fallback;
+  if (!Array.isArray(fallback) || !fallback.every((p) => MASTER_PROVIDERS.includes(p))) throw new StoreError('invalid_fallback_order');
+  return { provider, models, fallback: [...new Set(fallback)] };
 }
 
 // Per-model / per-provider call time limits in seconds. Key = model id (e.g. qwen3:14b) or provider (ollama, claude-cli ...).
@@ -183,7 +186,7 @@ export class SettingsStore {
     this.config = config;
     this.file = config.dataDir ? join(config.dataDir, 'settings.json') : '';
     this.env = { openai: config.openaiApiKey, anthropic: config.anthropicApiKey, nvidia: config.nvidiaApiKey, claude: config.claudeOauthToken, copilot: config.copilotToken, passwordHash: config.adminPasswordHash };
-    this.envMaster = { provider: config.master ? config.master.provider : '', models: { ...emptyMaster().models, ...(config.master ? config.master.models : {}) } };
+    this.envMaster = { provider: config.master ? config.master.provider : '', models: { ...emptyMaster().models, ...(config.master ? config.master.models : {}) }, fallback: [...((config.master && config.master.fallback) || [])] };
     this.state = { sites: undefined, keys: {}, passwordHash: '', passwordBase: '', master: undefined, timeouts: {}, connections: [], apiTokens: [], github: cleanGithub(), roadmap: cleanRoadmap(DEFAULT_ROADMAP) };
     this.onSitesChanged = null;   // (ids, reason) => void; set by the GitHub sync
   }
@@ -547,7 +550,7 @@ export class SettingsStore {
 
   /** The master AI switch: provider '' (off) | claude | codex | antigravity, plus an optional model for each. */
   setMaster(input) {
-    this.write({ ...this.state, sites: this.state.sites ?? this.sites(), master: cleanMaster(input) });
+    this.write({ ...this.state, sites: this.state.sites ?? this.sites(), master: cleanMaster(input, (this.state.master || this.envMaster).fallback) });
   }
 
   /** Time limits in seconds, keyed by model id or provider; {} clears them all. */

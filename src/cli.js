@@ -87,9 +87,13 @@ let active = 0;
 export function cliFailureCode(stderr) {
   const t = String(stderr || '');
   if (/refresh token was already used|token_expired|authentication token is expired|not logged in|please (log|sign) in again|401 unauthorized|invalid[_ ]api[_ ]key|OAuth token has expired/i.test(t)) return 'cli_login_expired';
-  if (/usage limit|rate limit|quota|too many requests|429/i.test(t)) return 'cli_usage_limit';
+  if (/usage limit|rate limit|quota|too many requests|429|credit balance is too low|out of credits|hit your [\w\s-]{0,24}limit/i.test(t)) return 'cli_usage_limit';
   return 'cli_failed';
 }
+
+// A CLI may print its own limit or login notice as if it were the answer. Short and at the very start only, so a real
+// reply that mentions a limit is never mistaken for one. Without this a customer would be sent the notice.
+const NOTICE = /^(Claude AI usage limit reached|You've hit your [\w\s-]{0,24}limit|Credit balance is too low|Invalid API key|Please run \/login|OAuth token has expired)/i;
 
 /**
  * One model call through a CLI. The prompt goes through stdin (no argv size limit); stderr is never
@@ -140,8 +144,10 @@ export function runCli(site, messages, config, { spawnFn = spawn, debug = false 
     child.once('close', (code) => {
       if (timedOut) return finish(reject, new CliError('provider_timeout', 504));
       if (exceeded) return finish(reject, new CliError('cli_output_too_large'));
-      if (code !== 0) return finish(reject, new CliError(cliFailureCode(stderr), 502, debug ? stderr.trim().slice(-300) : ''));
+      if (code !== 0) return finish(reject, new CliError(cliFailureCode(`${stderr}\n${stdout.slice(-500)}`), 502, debug ? (stderr.trim() || stdout.trim()).slice(-300) : ''));
       if (!stdout.trim()) return finish(reject, new CliError('provider_empty_reply'));
+      const notice = stdout.trim().length < 300 && NOTICE.exec(stdout.trim());
+      if (notice) return finish(reject, new CliError(/limit|credit/i.test(notice[0]) ? 'cli_usage_limit' : 'cli_login_expired', 502, debug ? stdout.trim() : ''));
       finish(resolve, { text: stdout.trim(), provider: site.provider, model: model || `${binary} default`, usage: null });
     });
     child.stdin?.on('error', () => { /* process exited early; close handler reports it */ });

@@ -73,7 +73,7 @@ Admin › Connections › **Integration tokens** creates a long-lived, revocable
 hash in `DATA_DIR/settings.json`, max 5). Send `Authorization: Bearer ajmcpi_…` to `/admin/api/*`:
 
 - Every `GET` except `/admin/api/integrations` and `/admin/api/freebuff/events`.
-- Writes: `PUT /master`, `PUT /sites/{id}` (body reduced to `{ "disabled": true|false }`), `POST /spam/status`,
+- Writes: `PUT /master` (optional `fallback`: ordered list such as `["claude","codex","antigravity"]`, `[]` = off, left out = unchanged), `PUT /sites/{id}` (body reduced to `{ "disabled": true|false }`), `POST /spam/status`,
   `POST /followups/cancel`, `POST /sessions/reset`, `DELETE /activity`, `POST /github/push-all|pull-all|push-chats|tags`.
 - Anything else is `403 not_allowed_for_integration_token`; a bearer that is not a live token is `401` (no cookie fallback).
 - Writes still need `content-type: application/json`. Token management (`/admin/api/integrations`) is session-only.

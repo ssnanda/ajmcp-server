@@ -3,7 +3,10 @@
 // The sites are not changed: switching back restores each site's own choice at once.
 export const MASTER_PROVIDERS = Object.freeze(['claude', 'codex', 'antigravity', 'copilot', 'nvidia', 'ollama']);
 export const MASTER_LABELS = Object.freeze({ claude: 'Claude', codex: 'Codex (ChatGPT)', antigravity: 'Google Antigravity', copilot: 'GitHub Copilot', nvidia: 'NVIDIA NIM', ollama: 'Ollama' });
-const PROVIDER_OF = Object.freeze({ claude: 'claude-cli', codex: 'codex-cli', antigravity: 'antigravity-cli', copilot: 'copilot-cli', nvidia: 'nvidia', ollama: 'ollama' });
+export const PROVIDER_OF = Object.freeze({ claude: 'claude-cli', codex: 'codex-cli', antigravity: 'antigravity-cli', copilot: 'copilot-cli', nvidia: 'nvidia', ollama: 'ollama' });
+
+/** Who answers when the chosen AI fails, in order (see fallback.js). Used until an order is saved in the admin. */
+export const DEFAULT_FALLBACK_ORDER = Object.freeze(['claude', 'codex', 'antigravity']);
 
 export const emptyMaster = () => ({ provider: '', models: { claude: '', codex: '', antigravity: '', copilot: '', nvidia: '', ollama: '' } });
 
@@ -11,7 +14,8 @@ export const emptyMaster = () => ({ provider: '', models: { claude: '', codex: '
 export function masterOf(config) {
   const m = config && config.master;
   const provider = m && MASTER_PROVIDERS.includes(m.provider) ? m.provider : '';
-  return { provider, models: { ...emptyMaster().models, ...(m && m.models ? m.models : {}) } };
+  const fallback = m && Array.isArray(m.fallback) ? [...new Set(m.fallback.filter((p) => MASTER_PROVIDERS.includes(p)))] : [];
+  return { provider, models: { ...emptyMaster().models, ...(m && m.models ? m.models : {}) }, fallback };
 }
 
 /** The site as this call must see it: provider (and model) replaced by the master's when the master is on. */
@@ -28,11 +32,12 @@ export function agentProviderFor(requested, config) {
   return m.provider || requested;
 }
 
-/** Call time limit in ms: the model's own entry, else its provider's, else the given default. */
+/** Call time limit in ms: the model's own entry, else its provider's, else the given default; never above config.maxCallMs (set per attempt by fallback.js). */
 export function timeoutMs(config, provider, model, fallbackMs) {
   const t = (config && config.timeouts) || {};
   const sec = (model && t[model]) || t[provider];
-  return sec ? sec * 1000 : fallbackMs;
+  const ms = sec ? sec * 1000 : fallbackMs;
+  return config && config.maxCallMs ? Math.min(ms, config.maxCallMs) : ms;
 }
 
 /** Provider and model a call will use (master switch applied; the provider's configured default when none is set), for the activity log. */

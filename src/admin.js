@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { hashPassword, verifyPassword } from './password.js';
 import { StoreError, KEY_PROVIDERS } from './store.js';
 import { CliError, cliStatus, cliModels, isCliProvider, runCli, saveCodexAuth, saveAgyAuth } from './cli.js';
-import { masterOf, applyMaster, MASTER_LABELS } from './master.js';
+import { masterOf, applyMaster, MASTER_LABELS, MASTER_PROVIDERS, PROVIDER_OF } from './master.js';
+import { clearHealth, healthView, isReady } from './fallback.js';
 import { generateReply, listNvidiaModels, listOllamaModels, ProviderError, InputError } from './provider.js';
 import { APP_VERSION } from './version.js';
 import { knowledgeChars } from './knowledge.js';
@@ -212,7 +213,8 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
   const masterView = () => {
     const m = masterOf(config);
     return {
-      provider: m.provider, models: m.models, label: m.provider ? MASTER_LABELS[m.provider] : '',
+      provider: m.provider, models: m.models, fallback: m.fallback, health: healthView(),
+      ready: Object.fromEntries(MASTER_PROVIDERS.map((p) => [p, isReady(PROVIDER_OF[p], config, m.models[p])])), label: m.provider ? MASTER_LABELS[m.provider] : '',
       sites: store.sites().map((s) => { const eff = applyMaster(s, config); return { id: s.id, own: s.provider, running: eff.provider, model: eff.model || '' }; })
     };
   };
@@ -464,7 +466,7 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
         try {
           const custom = typeof body.question === 'string' && body.question.trim() ? body.question.trim().slice(0, 500) : '';
           const reply = await generateReply(site, [{ role: 'user', content: custom || 'Reply with the single word OK.' }], config, fetchFn);
-          return send(res, 200, { ok: true, model: reply.model, reply: reply.text.slice(0, custom ? 2000 : 80) });
+          return send(res, 200, { ok: true, model: reply.model, fallback: reply.fallback || '', reply: reply.text.slice(0, custom ? 2000 : 80) });
         } catch (error) {
           if (error instanceof ProviderError || error instanceof InputError) return send(res, 200, { ok: false, error: error.code || error.message, detail: error.detail || '' });
           throw error;
@@ -489,6 +491,7 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
         if (value !== null && typeof value !== 'string') throw new AdminError('invalid_api_key');
         store.setKey(provider, value);
       }
+      clearHealth();
       return send(res, 200, stateView().keys);
     }
     if (method === 'PUT' && path === '/admin/api/cli') {
@@ -502,6 +505,7 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
       }
       if ('codexAuth' in body) saveCodexAuth(config, body.codexAuth);
       if ('agyAuth' in body) saveAgyAuth(config, body.agyAuth);
+      clearHealth();
       return send(res, 200, await cliStatus(config));
     }
     const cliTest = /^\/admin\/api\/cli\/(claude|codex|antigravity|copilot)\/test$/.exec(path);
@@ -509,6 +513,7 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
       const provider = `${cliTest[1]}-cli`;
       try {
         const reply = await runCli({ provider, model: '', systemPrompt: '' }, [{ role: 'user', content: 'Reply with the single word OK.' }], config, { debug: true });
+        clearHealth(); // it works again: stop skipping it
         return send(res, 200, { ok: true, reply: reply.text.slice(0, 80) });
       } catch (error) {
         if (error instanceof CliError) return send(res, 200, { ok: false, error: error.code, detail: error.detail });

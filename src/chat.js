@@ -138,7 +138,7 @@ export async function runFollowup({ site, history, channel, minutes, config, fet
   const answer = await reply(site, messages, { channel, followup: { minutes } }, config, fetchFn);
   // The strict-knowledge fallback ("I don't have that information…") is never a follow-up.
   const fallback = answer.model === 'knowledge' || [site.fallback, DEFAULT_FALLBACK].filter(Boolean).some((f) => answer.text.trim() === String(f).trim());
-  if (fallback) return { text: null, reason: 'knowledge_fallback', provider: answer.provider, model: answer.model, usage: answer.usage };
+  if (fallback) return { text: null, reason: 'knowledge_fallback', provider: answer.provider, model: answer.model, usage: answer.usage, fallback: answer.fallback };
   const { text, reason } = cleanFollowup(answer.handoff !== undefined || answer.transfer ? '' : answer.text);
-  return { text, reason: text ? '' : reason, provider: answer.provider, model: answer.model, usage: answer.usage };
+  return { text, reason: text ? '' : reason, provider: answer.provider, model: answer.model, usage: answer.usage, fallback: answer.fallback };
 }

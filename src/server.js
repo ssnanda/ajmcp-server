@@ -284,7 +284,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
           if (!slot.ok) { followups.generated(it, { text: null, reason: 'rate_limited' }); status = slot.status; note.error = slot.code; return json(res, status, { error: slot.code }, id); }
           try {
             const out = await runFollowup({ site: active, history, channel: it.channel, minutes: it.minutes, config, fetchFn });
-            note.provider = out.provider; note.model = out.model;
+            note.provider = out.provider; note.model = out.model; note.fallback = out.fallback;
             const ready = followups.generated(it, { ...out, history });
             stats.ok(site.id);
             status = 200;
@@ -363,7 +363,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
           catch (error) { stats.fail(site.id, error.code || error.message); throw error; }
           stats.ok(site.id);
           status = 200;
-          note.assistant = reply.assistant || site.id; note.routedFrom = reply.routed && reply.routed.from; note.provider = reply.provider; note.model = reply.model;
+          note.assistant = reply.assistant || site.id; note.routedFrom = reply.routed && reply.routed.from; note.provider = reply.provider; note.model = reply.model; note.fallback = reply.fallback;
           if (reply.sessionStart) note.sessionStart = reply.sessionStart;
           // An assistant's abuse flag goes to the filter, which decides whether to suspend further messages.
           if (ajcore && reply.abuse) {
@@ -403,7 +403,9 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
           try { turn = await runAssistantTurn(site, body, config, fetchFn); }
           catch (error) { stats.fail(site.id, error.code || error.message); throw error; }
           stats.ok(site.id);
-          status = 200; return json(res, status, { requestId: id, site: site.id, ...turn }, id);
+          const { fallback, ...answer } = turn; // admin activity only, not for the caller
+          Object.assign(note, { provider: turn.provider, model: turn.model, fallback });
+          status = 200; return json(res, status, { requestId: id, site: site.id, ...answer }, id);
         } finally { slot.release(); }
       }
       if (req.method === 'POST' && path === '/v1/agents/run') {
@@ -427,13 +429,14 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
           'agent_output_too_large', 'agent_empty_output'].includes(error.message) ? error.message
         : 'internal_error';
       note.error = note.error || message;
+      if (error.fallback) note.fallback = error.fallback; // every AI in the order failed
       return json(res, status, { error: message, requestId: id }, id);
     } finally {
       if (live) activity.end(live);
       // Transcripts stay in the in-memory admin audit only; ordinary container logs contain metadata, never text or credentials.
       const entry = { t: new Date().toISOString(), requestId: id, method: req.method, route: logRoute, status: res.statusCode || status, ms: Date.now() - start, ...note };
       console.info(JSON.stringify({ t: entry.t, requestId: id, method: req.method, route: logRoute, status: entry.status, durationMs: entry.ms,
-        site: note.site, channel: note.channel, sessionId: note.sessionId, provider: note.provider, model: note.model, error: note.error }));
+        site: note.site, channel: note.channel, sessionId: note.sessionId, provider: note.provider, model: note.model, fallback: note.fallback, error: note.error }));
       // Only the API routes matter here; browser page loads, favicon and probes would only add noise.
       // A successful /v1/filter/check is a read-only verdict polled by AJOps (no AI, nothing saved): it would bury the real
       // rows, so only a failed one is listed.

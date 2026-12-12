@@ -368,7 +368,7 @@ function accessPanel(site) {
     h('div', { class: 'actions mt' },
       h('button', { class: 'primary', type: 'button', onclick: () => run(async () => {
         const r = await api('/sites/' + site.id + '/test', 'POST');
-        notice = r.ok ? { kind: 'ok', text: `${site.id}: model replied “${r.reply}” (${r.model})` } : { kind: 'err', text: `${site.id}: test failed — ${words(r.error)}${r.detail ? ' — ' + r.detail : ''}` };
+        notice = r.ok ? { kind: 'ok', text: `${site.id}: model replied “${r.reply}” (${r.model})${r.fallback ? ` · fallback used, failed: ${words(r.fallback)}` : ''}` } : { kind: 'err', text: `${site.id}: test failed — ${words(r.error)}${r.detail ? ' — ' + r.detail : ''}` };
         await refresh();
       }) }, 'Test'),
       h('button', { type: 'button', onclick: () => run(() => api('/sites/' + site.id, 'PUT', { disabled: !site.disabled }).then(refresh), (site.disabled ? 'Enabled ' : 'Disabled ') + site.id) }, site.disabled ? 'Enable' : 'Disable'),
@@ -511,9 +511,39 @@ function masterBar() {
     d.open = masterOpen; d.addEventListener('toggle', () => { masterOpen = d.open; });
     kids.push(d);
   }
+  kids.push(fallbackRow(m));
   return h('section', { class: 'card master' + (m.provider ? ' is-on' : '') }, ...kids);
 }
 let masterOpen = false;
+
+/** Fallback order: 1 = what the switch is set to, then who takes over, in order. Every change saves at once. */
+function fallbackRow(m) {
+  const name = (key) => (MASTER_CHOICES.find(([k]) => k === key) || [0, key])[1];
+  const stored = m.fallback || [];
+  const order = stored.filter((k) => k !== m.provider);
+  const save = (next) => run(async () => {
+    // The main AI keeps a place in the saved order, so it stays a fallback when the switch moves to another one.
+    const fallback = stored.includes(m.provider) ? [m.provider, ...next] : next;
+    state.master = await api('/master', 'PUT', { provider: m.provider, models: m.models, fallback }); await refresh();
+  }, next.length ? 'Fallback order saved' : 'Fallback turned off');
+  const move = (i, by) => { const next = [...order]; [next[i], next[i + by]] = [next[i + by], next[i]]; save(next); };
+  const status = (key) => {
+    const bad = m.health && m.health[key];
+    if (bad) return h('span', { class: 'pill bad', title: 'Skipped until ' + new Date(bad.until).toLocaleTimeString() }, words(bad.code));
+    return m.ready && !m.ready[key] ? h('span', { class: 'pill off', title: 'Skipped until it is set up in AI Providers' }, 'not set up') : null;
+  };
+  const icon = (label, title, onclick, disabled) => h('button', { type: 'button', class: 'fbtn', title, 'aria-label': title, onclick, disabled: disabled || null }, label);
+  const rest = MASTER_CHOICES.filter(([k]) => k && k !== m.provider && !order.includes(k));
+  const add = h('select', { 'aria-label': 'Add a fallback' }, h('option', { value: '' }, '+ Add'), rest.map(([k, label]) => h('option', { value: k }, label)));
+  add.addEventListener('change', () => { if (add.value) save([...order, add.value]); });
+  return h('div', { class: 'fborder' }, h('span', { class: 'meta' }, 'Fallback order'),
+    h('span', { class: 'fbstep main' }, h('b', null, '1'), m.provider ? name(m.provider) : "Assistant's own", m.provider ? status(m.provider) : null),
+    order.map((key, i) => h('span', { class: 'fbstep' }, h('b', null, String(i + 2)), name(key), status(key),
+      icon('←', `Move ${name(key)} earlier`, () => move(i, -1), i === 0),
+      icon('→', `Move ${name(key)} later`, () => move(i, 1), i === order.length - 1),
+      icon('×', `Remove ${name(key)}`, () => save(order.filter((k) => k !== key))))),
+    rest.length ? add : null);
+}
 
 function quickStatus() {
   const total = state.sites.reduce((n, x) => n + x.stats.requests, 0);
@@ -854,6 +884,7 @@ function transcriptView(entry) {
       h('span', null, 'Request ', h('code', null, entry.requestId || '—')),
       h('span', null, 'Provider ', h('code', null, entry.provider || '—')),
       h('span', null, 'Model ', h('code', null, entry.model || '—')),
+      entry.fallback ? h('span', null, 'Failed first ', h('code', null, words(entry.fallback))) : null,
       entry.routedFrom ? h('span', null, 'Routed from ', h('code', null, entry.routedFrom)) : null),
     messages.length ? h('div', { class: 'conversation' }, messages.map((message) =>
       h('div', { class: 'bubble ' + message.role },
@@ -927,7 +958,8 @@ function activityContent() {
       h('td', { class: 'lead' }, who, e.via && e.via !== 'primary' ? h('span', { class: 'meta' }, ' · ' + e.via) : null,
         e.purpose ? h('span', { class: 'pill purpose' }, words(e.purpose)) : null),
       h('td', { class: 'x' }, e.purpose ? words(e.purpose) : ROUTE_NAMES[e.route] || e.route, e.channel ? h('span', { class: 'meta' }, ' · ' + e.channel) : null),
-      h('td', { class: 'x' }, modelsUsed.length ? modelsUsed.map((m, k) => [k ? ', ' : '', h('code', null, m)]).flat() : '—', e.provider ? h('span', { class: 'meta' }, ' · ' + e.provider) : null),
+      h('td', { class: 'x' }, modelsUsed.length ? modelsUsed.map((m, k) => [k ? ', ' : '', h('code', null, m)]).flat() : '—', e.provider ? h('span', { class: 'meta' }, ' · ' + e.provider) : null,
+        e.fallback ? h('span', { class: 'pill off', title: 'Failed first: ' + words(e.fallback) }, 'fallback') : null),
       h('td', { class: 'x' }, e.sessionId != null ? '#' + e.sessionId : e.conversation ? h('code', { title: 'Chat id (no session sent by the client)' }, e.conversation) : '—', items.length > 1 ? h('span', { class: 'meta' }, ` · ${items.length} messages`) : (e.chars != null ? h('span', { class: 'meta' }, ` · ${e.chars} chars`) : null),
         // The customer, when the caller sent their details (name · email · phone).
         (items.find((x) => x.visitor) || {}).visitor ? h('div', { class: 'meta', title: 'Customer' }, (items.find((x) => x.visitor)).visitor) : null),

@@ -1,5 +1,6 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { DEFAULT_FALLBACK_ORDER } from './master.js';
 
 const boundedInt = (value, fallback, min, max) => {
   const n = Number(value);
@@ -79,7 +80,7 @@ export function loadConfig(env = process.env, read = readFileSync) {
       tunnelReadyFile: env.OLLAMA_TUNNEL_READY_FILE || '/run/ollama-tunnel/ready'
     },
     // Master switch (claude | codex | antigravity | empty = every site uses its own provider). The admin UI setting wins once saved.
-    master: { provider: ['claude', 'codex', 'antigravity', 'copilot', 'nvidia', 'ollama'].includes(String(env.AI_MASTER_PROVIDER || '').toLowerCase()) ? String(env.AI_MASTER_PROVIDER).toLowerCase() : '', models: { claude: '', codex: '', antigravity: '', copilot: '', nvidia: '', ollama: '' } },
+    master: { provider: ['claude', 'codex', 'antigravity', 'copilot', 'nvidia', 'ollama'].includes(String(env.AI_MASTER_PROVIDER || '').toLowerCase()) ? String(env.AI_MASTER_PROVIDER).toLowerCase() : '', models: { claude: '', codex: '', antigravity: '', copilot: '', nvidia: '', ollama: '' }, fallback: [...DEFAULT_FALLBACK_ORDER] },
     // Per-call time limits in seconds, keyed by model id or provider (admin UI). Anything not listed keeps the default timeout.
     timeouts: {},
     allowedHosts: new Set((env.ALLOWED_HOSTS || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean)),

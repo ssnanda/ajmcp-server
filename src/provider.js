@@ -2,6 +2,7 @@ import { isCliProvider, runCli, CliError } from './cli.js';
 import { buildSystemPrompt } from './knowledge.js';
 import { request as httpRequest } from 'node:http';
 import { applyMaster, timeoutMs } from './master.js';
+import { withFallback } from './fallback.js';
 
 export class InputError extends Error {
   constructor(message, status = 400) { super(message); this.name = 'InputError'; this.status = status; }
@@ -40,6 +41,10 @@ async function fetchModel(fetchFn, url, options, timeoutMs) {
   }
   if (!response.ok) {
     // Never return provider error bodies to callers; they may contain sensitive data.
+    if ([400, 402, 403, 429].includes(response.status) && typeof response.text === 'function') {
+      const body = await response.text().catch(() => '');
+      if (response.status === 402 || /credit balance is too low|insufficient_quota|exceeded your current quota|billing_(hard_limit|not_active)/i.test(body)) throw new ProviderError('provider_out_of_credit', 503);
+    }
     if (response.status === 429) throw new ProviderError('provider_rate_limited', 503);
     if (response.status === 401 || response.status === 403) throw new ProviderError('provider_auth_failed', 503);
     throw new ProviderError('provider_request_failed');
@@ -90,10 +95,15 @@ export async function listNvidiaModels(config, fetchFn = fetch) {
 export async function generateReply(site, messages, config, fetchFn = fetch) {
   const validated = validateMessages(messages, config);
   site = applyMaster(site, config); // the master switch (when on) decides the provider and model for every call
-  const provider = site.provider;
   const prepared = site.assistant ? { system: site.systemPrompt } : buildSystemPrompt(site, validated);
-  if (prepared.direct) return { text: prepared.direct, provider, model: 'knowledge', usage: null };
-  site = { ...site, systemPrompt: prepared.system };
+  if (prepared.direct) return { text: prepared.direct, provider: site.provider, model: 'knowledge', usage: null };
+  // One attempt, or several when a fallback order is set and the first AI fails.
+  return withFallback({ ...site, systemPrompt: prepared.system }, config, (candidate, limits) => callProvider(candidate, validated, limits, fetchFn));
+}
+
+/** One model call to the site's provider. */
+async function callProvider(site, validated, config, fetchFn) {
+  const provider = site.provider;
   if (isCliProvider(provider)) {
     try { return await runCli(site, validated, config); }
     catch (error) {

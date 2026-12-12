@@ -83,5 +83,5 @@ export async function runAssistantTurn(site, body, config, fetchFn) {
   const prompt = buildAssistantPrompt(request);
   const assistantSite = { ...site, assistant: true, systemPrompt: ASSISTANT_ROLE };
   const reply = await generateReply(assistantSite, [{ role: 'user', content: prompt }], { ...config, maxMessageChars: config.maxAssistantChars + 20000 }, fetchFn);
-  return { ...parseAssistantOutput(reply.text, request.tools.map((t) => t.name)), provider: reply.provider, model: reply.model };
+  return { ...parseAssistantOutput(reply.text, request.tools.map((t) => t.name)), provider: reply.provider, model: reply.model, ...(reply.fallback ? { fallback: reply.fallback } : {}) };
 }
