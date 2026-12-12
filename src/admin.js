@@ -6,6 +6,8 @@ import { hashPassword, verifyPassword } from './password.js';
 import { StoreError, KEY_PROVIDERS } from './store.js';
 import { CliError, cliStatus, cliModels, isCliProvider, runCli, saveCodexAuth, saveAgyAuth } from './cli.js';
 import { masterOf, applyMaster, MASTER_LABELS, MASTER_PROVIDERS, PROVIDER_OF } from './master.js';
+import { createNvidia, NVIDIA_BASE } from './nvidia.js';
+import { nvidiaUsage } from './nvidia-usage.js';
 import { clearHealth, healthView, isReady } from './fallback.js';
 import { generateReply, listNvidiaModels, listOllamaModels, ProviderError, InputError } from './provider.js';
 import { APP_VERSION } from './version.js';
@@ -108,6 +110,8 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function createAdmin({ config, store, stats, activity, convs = null, filter = null, followups = null, fetchFn = fetch, readBody, github = null }) {
   const freebuff = new FreebuffTerminal(config);
+  const nvidia = createNvidia({ config, fetchFn });
+  nvidiaUsage.open(config.dataDir);
   // Sessions survive restarts and deploys: they are kept (hashed) in DATA_DIR/sessions.json. Each one is
   // tied to the current admin password, so a password change or --reset-admin signs everything out.
   const sha = (value) => createHash('sha256').update(String(value)).digest('hex');
@@ -219,6 +223,8 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
     };
   };
 
+  const nvidiaView = () => ({ endpoint: NVIDIA_BASE, model: config.nvidiaModel || '', usage: nvidiaUsage.view() });
+
   const stateView = () => ({
     version: APP_VERSION,
     user: config.adminUser,
@@ -228,6 +234,7 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
     roadmap: store.roadmap(),
     master: masterView(),
     timeouts: { ...(config.timeouts || {}) },
+    nvidia: nvidiaView(),
     ollama: {
       sshHost: config.ollama.sshHost,
       sshUser: config.ollama.sshUser,
@@ -396,6 +403,10 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
       const provider = new URL(req.url, 'http://localhost').searchParams.get('provider') || '';
       return send(res, 200, { models: await listModels(provider) });
     }
+    if (method === 'GET' && path === '/admin/api/nvidia') return send(res, 200, nvidiaView());
+    if (method === 'GET' && path === '/admin/api/nvidia/models') {
+      return send(res, 200, await nvidia.models(new URL(req.url, 'http://localhost').searchParams.get('refresh') === '1'));
+    }
     if (method === 'POST' && path === '/admin/api/ollama/test') {
       try {
         const models = await listOllamaModels(config, fetchFn);
@@ -476,6 +487,18 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
     if (method === 'PUT' && path === '/admin/api/master') {
       store.setMaster(body);
       return send(res, 200, masterView());
+    }
+    if (method === 'PUT' && path === '/admin/api/nvidia') {
+      store.setNvidiaModel(body.model);
+      return send(res, 200, nvidiaView());
+    }
+    // A real (tiny) model call: NVIDIA's model list answers even for a wrong key, so listing proves nothing.
+    if (method === 'POST' && path === '/admin/api/nvidia/test') {
+      const result = await nvidia.ask({ model: body.model, messages: [{ role: 'user', content: 'Reply with the single word OK.' }] });
+      return send(res, 200, { ...result, ...(result.reply ? { reply: result.reply.slice(0, 80) } : {}), usageView: nvidiaUsage.view() });
+    }
+    if (method === 'POST' && path === '/admin/api/nvidia/chat') {
+      return send(res, 200, { ...await nvidia.ask({ model: body.model, system: body.system, messages: body.messages }), usageView: nvidiaUsage.view() });
     }
     if (method === 'PUT' && path === '/admin/api/timeouts') {
       store.setTimeouts(body.timeouts);

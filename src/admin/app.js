@@ -93,9 +93,9 @@ function renderLogin(message) {
 async function loadModels(provider, datalist) {
   if (!isCli(provider) && provider !== 'ollama' && !state.keys[provider]?.set) { datalist.replaceChildren(); return; }
   if (!models[provider] || !models[provider].length) {
-    try { models[provider] = (await api('/models?provider=' + provider)).models; } catch { models[provider] = []; }
+    try { models[provider] = await modelIds(provider); } catch { models[provider] = []; }
   }
-  datalist.replaceChildren(...models[provider].map((m) => h('option', { value: m })));
+  datalist.replaceChildren(...models[provider].map((m) => modelOption(provider, m)));
 }
 
 const kb = (chars) => chars >= 1000 ? Math.round(chars / 1000) + ' KB' : chars + ' chars';
@@ -110,7 +110,11 @@ function modelPicker(site) {
   const provider = h('select', null, ...PROVIDERS.map(([p, label]) => h('option', { value: p, selected: p === (site ? site.provider : 'anthropic') }, label)));
   const list = h('datalist', { id: 'models-' + (site ? site.id : 'new') });
   const model = h('input', { value: site ? site.model : '', list: list.id, placeholder: 'blank = CLI default (API: model id)' });
-  const refreshList = () => loadModels(provider.value, list);
+  const refreshList = () => {
+    model.placeholder = provider.value === 'nvidia' ? `blank = default (${nvDefault() || 'none saved'})` : 'blank = CLI default (API: model id)';
+    return loadModels(provider.value, list);
+  };
+  if (provider.value === 'nvidia') model.placeholder = `blank = default (${nvDefault() || 'none saved'})`;
   provider.addEventListener('change', refreshList);
   model.addEventListener('focus', refreshList, { once: true });
   return { provider, model, list };
@@ -471,9 +475,9 @@ function keyRow(provider, label) {
     h('div', { class: 'actions' },
       h('button', { type: 'button', onclick: () => {
         if (!input.value.trim()) { notice = { kind: 'err', text: 'enter a key first' }; render(); return; }
-        run(async () => { await api('/keys', 'PUT', { [provider]: input.value.trim() }); delete models[provider]; await refresh(); }, label + ' key saved');
+        run(async () => { await api('/keys', 'PUT', { [provider]: input.value.trim() }); delete models[provider]; if (provider === 'nvidia') Object.assign(nv, { info: null, test: null, error: '' }); await refresh(); }, label + ' key saved');
       } }, 'Save'),
-      info.source === 'admin' ? h('button', { class: 'danger', type: 'button', onclick: () => run(async () => { await api('/keys', 'PUT', { [provider]: null }); delete models[provider]; await refresh(); }, label + ' key removed') }, 'Remove') : null));
+      info.source === 'admin' ? h('button', { class: 'danger', type: 'button', onclick: () => run(async () => { await api('/keys', 'PUT', { [provider]: null }); delete models[provider]; if (provider === 'nvidia') Object.assign(nv, { info: null, test: null, error: '' }); await refresh(); }, label + ' key removed') }, 'Remove') : null));
 }
 
 function passwordForm() {
@@ -499,10 +503,10 @@ function masterBar() {
     const providerKey = MASTER_PROVIDER[m.provider];
     const ready = m.provider === 'ollama' ? state.ollama && state.ollama.tunnelConnected : m.provider === 'nvidia' ? state.keys.nvidia.set : cli && cli[m.provider] && cli[m.provider].loggedIn;
     const readyText = ready ? 'Ready' : (m.provider === 'ollama' ? 'Disconnected' : m.provider === 'nvidia' ? 'API key needed' : 'Login needed');
-    const pick = h('input', { list: 'mmodels', placeholder: 'Model (blank = default)', value: m.models[m.provider] || '' });
+    const pick = h('input', { list: 'mmodels', placeholder: m.provider === 'nvidia' ? `Model (blank = ${nvDefault() || 'default, none saved'})` : 'Model (blank = default)', value: m.models[m.provider] || '' });
     const list = h('datalist', { id: 'mmodels' });
-    if (models[providerKey]) models[providerKey].forEach((id) => list.append(h('option', { value: id })));
-    else api('/models?provider=' + providerKey).then((r) => { models[providerKey] = r.models || []; if (state) render(); }).catch(() => { models[providerKey] = []; });
+    if (models[providerKey]) models[providerKey].forEach((id) => list.append(modelOption(providerKey, id)));
+    else modelIds(providerKey).then((ids) => { models[providerKey] = ids; if (state) render(); }).catch(() => { models[providerKey] = []; });
     // Saves as soon as a model is picked or typed (change fires on selection and on leaving the field).
     pick.addEventListener('change', () => { if (pick.value.trim() !== (m.models[m.provider] || '')) saveMaster(m.provider, { ...m.models, [m.provider]: pick.value.trim() }, 'Master model saved'); });
     const diff = (m.sites || []).filter((s) => s.own !== s.running);
@@ -649,7 +653,7 @@ function vendorBody(key) {
       ['In Terminal on your Mac, run and sign in:', 'claude setup-token'],
       ['Paste the token it prints below, click Save login, then Test.']], 'claudeToken'),
     keyRow('anthropic', 'Anthropic API'))];
-  if (key === 'nvidia') return [h('div', { class: 'grid2' }, keyRow('nvidia', 'NVIDIA NIM API'))];
+  if (key === 'nvidia') return nvidiaPanel();
   if (key === 'google') return [h('div', { class: 'grid2' },
     cliRow('antigravity', 'Google Antigravity (agy)', [
       ['In Terminal on your Mac, log in to OpenShift:', 'oc login'],
@@ -790,6 +794,220 @@ function toolVersionsPanel() {
       } }, 'Check now'),
       copyButton(all, 'Copy all update commands')),
     h('div', { class: 'meta mt' }, 'bin/3-oc-deploy.sh pins the latest versions and rebuilds the image. Live pods are never modified in place.'));
+}
+
+/* ---------- NVIDIA NIM: key, hosted endpoint, models, test, playground, usage ----------
+   Panel state lives here because render() rebuilds the page; the parts below repaint on their own. */
+const nv = { info: null, loading: false, error: '', key: '', picked: null, show: 'free', test: null, testing: false, chat: [], system: '', draft: '', asking: false };
+const nvModel = (id) => ((nv.info && nv.info.models) || []).find((m) => m.id === id) || null;
+const nvDefault = () => (state.nvidia && state.nvidia.model) || '';
+const nvPicked = () => (nv.picked === null ? nvDefault() : nv.picked);
+const tokensText = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1).replace('.0', '') + 'M' : n >= 1000 ? Math.round(n / 1000) + 'K' : String(n));
+const contextText = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1).replace('.0', '') + 'M' : Math.round(n / 1024) + 'K');
+
+async function loadNvidia(refreshList = false) {
+  const key = state.keys.nvidia.hint;
+  if (!state.keys.nvidia.set || nv.loading || (nv.info && nv.key === key && !refreshList)) return;
+  nv.loading = true; nv.error = ''; nv.key = key;
+  try { nv.info = await api('/nvidia/models' + (refreshList ? '?refresh=1' : '')); }
+  catch (e) { nv.info = nv.info || { models: [] }; nv.error = e.message; }
+  nv.loading = false;
+}
+
+/** Model ids for a picker. NVIDIA: chat models only, free endpoints first. */
+async function modelIds(provider) {
+  if (provider !== 'nvidia') return (await api('/models?provider=' + provider)).models || [];
+  await loadNvidia();
+  return ((nv.info && nv.info.models) || []).filter((m) => m.chat).map((m) => m.id);
+}
+function modelOption(provider, id) {
+  const m = provider === 'nvidia' ? nvModel(id) : null;
+  return h('option', { value: id, label: m ? [id, m.free ? 'free endpoint' : 'not labelled free', m.context ? contextText(m.context) : ''].filter(Boolean).join(' · ') : null });
+}
+
+function nvFreePill(m) {
+  if (!m || m.free === null) return h('span', { class: 'pill', title: 'NVIDIA publishes no label for this model' }, 'No label');
+  return m.free ? h('span', { class: 'pill on', title: 'NVIDIA labels this a Free Endpoint' }, 'Free endpoint') : h('span', { class: 'pill off', title: 'NVIDIA does not offer a free endpoint for this model' }, 'Not free');
+}
+
+const NV_HINTS = {
+  provider_auth_failed: 'NVIDIA refused the API key', provider_not_configured: 'Save an API key first', model_not_configured: 'Pick a model first',
+  provider_rate_limited: 'Rate limit reached, wait a minute', provider_out_of_credit: 'Out of credit', provider_unreachable: 'NVIDIA could not be reached',
+  provider_timeout: 'No answer in time, the model may be busy', provider_empty_reply: 'The model returned no text'
+};
+const nvError = (r) => (r.detail === 'HTTP 404' || r.detail === 'HTTP 410' ? 'Model not available' : NV_HINTS[r.error] || words(r.error)) + (r.detail ? ` (${r.detail})` : '');
+
+/** Searchable model dropdown; whatever is typed can also be used as it is (manual model id). */
+function nvCombo(onPick) {
+  const input = h('input', { role: 'combobox', 'aria-expanded': 'false', 'aria-label': 'NVIDIA model', autocomplete: 'off', spellcheck: 'false', placeholder: 'Search, or type any model ID', value: nvPicked() });
+  const list = h('div', { class: 'combo-list', role: 'listbox', hidden: true });
+  let hits = []; let at = -1; let typed = false;
+  const close = () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); at = -1; };
+  const pick = (id) => { input.value = id; typed = false; close(); onPick(id); };
+  const paint = () => {
+    const q = typed ? input.value.trim().toLowerCase() : '';
+    const all = (nv.info && nv.info.models) || [];
+    const shown = all.filter((m) => (nv.show === 'all' || (m.chat && (nv.show === 'chat' || m.free))) && (!q || `${m.id} ${m.capabilities.join(' ')}`.toLowerCase().includes(q)));
+    const manual = typed && input.value.trim() && !all.some((m) => m.id === input.value.trim()) ? input.value.trim() : '';
+    hits = [...shown.map((m) => m.id), ...(manual ? [manual] : [])];
+    const row = (id, i, ...kids) => h('button', { type: 'button', role: 'option', tabindex: '-1', class: i === at ? 'at' : '', 'aria-selected': String(i === at), onmousedown: (e) => e.preventDefault(), onclick: () => pick(id) }, ...kids);
+    list.replaceChildren(...shown.map((m, i) => row(m.id, i, h('span', { class: 'grow' }, m.id), m.context ? h('span', { class: 'meta' }, contextText(m.context)) : null, m.chat ? null : h('span', { class: 'pill' }, 'not chat'), nvFreePill(m))),
+      ...(manual ? [row(manual, shown.length, h('span', { class: 'grow' }, 'Use “' + manual + '”'), h('span', { class: 'meta' }, 'manual ID'))] : []),
+      ...(hits.length ? [] : [h('div', { class: 'empty' }, nv.loading ? 'Loading models…' : 'No match')]));
+    list.hidden = false; input.setAttribute('aria-expanded', 'true');
+    if (at >= 0 && list.children[at]) list.children[at].scrollIntoView({ block: 'nearest' });
+  };
+  input.addEventListener('focus', () => { typed = false; input.select(); paint(); });
+  input.addEventListener('click', () => { if (list.hidden) paint(); });
+  input.addEventListener('input', () => { typed = true; at = -1; paint(); });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (hits.length) at = (at + (e.key === 'ArrowDown' ? 1 : at < 0 ? 0 : -1) + hits.length) % hits.length; paint(); }
+    else if (e.key === 'Enter') { e.preventDefault(); if (at >= 0) pick(hits[at]); else if (input.value.trim()) pick(input.value.trim()); }
+    else if (e.key === 'Escape') { input.value = nvPicked(); close(); }
+  });
+  // Leaving the field keeps what was typed, so a pasted id needs no extra click.
+  input.addEventListener('blur', () => { if (typed && input.value.trim() !== nvPicked()) pick(input.value.trim()); else { input.value = nvPicked(); close(); } });
+  return { el: h('div', { class: 'combo' }, input, list), reload: () => { if (!list.hidden) paint(); } };
+}
+
+function nvidiaPanel() {
+  const connection = h('div', { class: 'sub' });
+  const details = h('div', { class: 'mt' });
+  const usage = h('div', { class: 'sub' });
+  const where = h('div', { class: 'sub' });
+  const log = h('div', { class: 'conversation' });
+  const status = h('div', { class: 'meta', 'aria-live': 'polite' });
+  const hasKey = state.keys.nvidia.set;
+  // The page was rebuilt while a call was running: show its result on the panel that is on screen now.
+  const settle = () => { if (!log.isConnected && state && view === 'providers' && vendor === 'nvidia') render(); };
+
+  const took2 = (r) => [took(r.ms), r.usage ? `${r.usage.input} in / ${r.usage.output} out tokens` : ''].filter(Boolean).join(' · ');
+  const gotUsage = (r) => { if (r.usageView) { state.nvidia.usage = r.usageView; paintUsage(); } };
+
+  const testBtn = h('button', { class: 'primary', type: 'button', onclick: async () => {
+    nv.testing = true; nv.test = null; paintConnection();
+    const model = nvPicked();
+    try { nv.test = await api('/nvidia/test', 'POST', { model }); gotUsage(nv.test); }
+    catch (e) { nv.test = { ok: false, model, error: e.message, ms: 0 }; }
+    nv.testing = false; paintConnection(); settle();
+  } });
+  function paintConnection() {
+    const t = nv.test;
+    testBtn.textContent = nv.testing ? 'Testing…' : 'Test Connection';
+    testBtn.disabled = nv.testing || !hasKey || !nvPicked();
+    connection.replaceChildren(
+      h('h3', null, 'Connection', h('span', { class: 'pill ' + (nv.testing || !t ? '' : t.ok ? 'on' : 'bad') }, nv.testing ? 'testing…' : !t ? 'not tested' : t.ok ? 'Connected' : 'Failed')),
+      h('label', null, 'NVIDIA-hosted endpoint'),
+      h('div', { class: 'cmdrow' }, h('code', { class: 'command' }, state.nvidia.endpoint), copyButton(state.nvidia.endpoint)),
+      h('div', { class: 'facts mt' },
+        field('Model', h('code', null, (t && t.model) || nvPicked() || 'none')),
+        field('Response time', h('span', null, t ? took2(t) : '—'))),
+      t && !t.ok ? h('div', { class: 'nv-error mt', role: 'alert' }, nvError(t)) : '',
+      h('div', { class: 'actions mt' }, testBtn));
+  }
+
+  const saveBtn = h('button', { class: 'primary', type: 'button', onclick: () => run(async () => { state.nvidia = await api('/nvidia', 'PUT', { model: nvPicked() }); nv.picked = null; await refresh(); }, 'Default NVIDIA model saved') }, 'Save as default');
+  const picked = () => { paintConnection(); paintDetails(); paintWhere(); sendBtn.disabled = nv.asking || !hasKey || !nvPicked(); };
+  const combo = nvCombo((id) => { nv.picked = id; nv.test = null; picked(); });
+  const filter = h('select', { 'aria-label': 'Models shown' }, [['free', 'Free endpoints'], ['chat', 'All chat models'], ['all', 'Everything']].map(([k, label]) => h('option', { value: k, selected: nv.show === k }, label)));
+  filter.addEventListener('change', () => { nv.show = filter.value; combo.reload(); });
+  const count = h('span', { class: 'pill' });
+  const refreshBtn = h('button', { type: 'button', disabled: !hasKey, onclick: () => load(true) }, 'Refresh');
+  function paintDetails() {
+    const m = nvModel(nvPicked());
+    const all = (nv.info && nv.info.models) || [];
+    count.textContent = nv.loading ? 'loading…' : nv.info ? `${all.length} models · ${all.filter((x) => x.free).length} free` : hasKey ? 'not loaded' : 'API key needed';
+    count.className = 'pill' + (nv.error ? ' bad' : all.length ? ' on' : '');
+    refreshBtn.disabled = !hasKey || nv.loading;
+    saveBtn.disabled = !nvPicked() || nvPicked() === nvDefault();
+    details.replaceChildren(
+      nv.error ? h('div', { class: 'nv-error' }, 'Models could not be loaded: ' + nv.error) : '',
+      nv.info && all.length && !nv.info.labels ? h('div', { class: 'meta' }, "NVIDIA's catalog did not answer, so free labels are missing. Try Refresh.") : '',
+      !nvPicked() ? '' : h('div', { class: 'facts' },
+        field('Availability', h('div', { class: 'actions' }, nvFreePill(m), nvPicked() === nvDefault() ? h('span', { class: 'pill' }, 'default') : null, m && !m.chat ? h('span', { class: 'pill off' }, 'not a chat model') : null)),
+        field('Context window', h('span', null, m && m.context ? contextText(m.context) + ' tokens' : 'not published')),
+        field('Capabilities', m && m.capabilities.length ? h('div', { class: 'actions' }, m.capabilities.map((c) => h('span', { class: 'pill' }, c))) : h('span', null, 'not published')),
+        m && m.partner ? field('Paid third parties (never used here)', h('div', { class: 'actions' }, (m.partners.length ? m.partners : ['Partner endpoint']).map((p) => h('span', { class: 'pill off' }, p)))) : null),
+      m && m.description ? h('div', { class: 'meta mt' }, m.description) : '');
+  }
+
+  function paintUsage() {
+    const u = state.nvidia.usage;
+    const limits = u.limits ? Object.entries(u.limits.headers) : [];
+    const line = (r) => `${r.requests} calls · ${r.errors} failed · ${tokensText(r.input)} in / ${tokensText(r.output)} out tokens`;
+    usage.replaceChildren(
+      h('h3', null, 'Usage and limits', u.today.limited ? h('span', { class: 'pill bad' }, `${u.today.limited} rate limited today`) : null),
+      h('div', { class: 'facts' },
+        field('Last minute', h('span', null, `${u.lastMinute} calls`)),
+        field('Today (UTC)', h('span', null, line(u.today))),
+        field('7 days', h('span', null, line(u.week))),
+        field('Limits from NVIDIA', limits.length ? h('span', { title: 'Reported ' + new Date(u.limits.at).toLocaleString() }, limits.map(([k, v]) => `${k}: ${v}`).join(' · ')) : h('span', null, 'none reported')),
+        u.lastLimited ? field('Last rate limit', h('span', null, new Date(u.lastLimited).toLocaleString())) : null),
+      h('div', { class: 'meta mt' }, 'Calls made by AJMCP only.'));
+  }
+
+  function paintWhere() {
+    const m = state.master; const id = nvPicked();
+    const on = m.provider === 'nvidia';
+    const users = state.sites.filter((s) => s.provider === 'nvidia');
+    const target = h('select', { 'aria-label': 'Assistant' }, h('option', { value: '' }, 'Choose an assistant'), state.sites.map((s) => h('option', { value: s.id }, s.id)));
+    where.replaceChildren(
+      h('h3', null, 'Where it is used'),
+      h('div', { class: 'doc' }, h('span', { class: 'grow' }, 'AI master switch ', h('span', { class: 'pill ' + (on ? 'on' : '') }, on ? 'on NVIDIA' : 'not on NVIDIA')), h('span', { class: 'meta' }, m.models.nvidia || 'default'),
+        h('button', { type: 'button', disabled: !id || m.models.nvidia === id, title: 'Model for when the switch is on NVIDIA. Does not turn the switch.', onclick: () => run(async () => { state.master = await api('/master', 'PUT', { provider: m.provider, models: { ...m.models, nvidia: id } }); await refresh(); }, 'NVIDIA model set for the master switch') }, 'Use picked model')),
+      ...users.map((s) => h('div', { class: 'doc' }, h('span', { class: 'grow' }, s.id), h('span', { class: 'meta' }, s.model || 'default'))),
+      h('div', { class: 'cmdrow mt' }, target, h('button', { type: 'button', disabled: !id, onclick: () => {
+        const s = state.sites.find((x) => x.id === target.value);
+        if (!s) { target.focus(); return; }
+        if (s.provider !== 'nvidia' && !confirm(`Switch ${s.id} from ${providerLabel(s.provider)} to NVIDIA (${id})?`)) return;
+        run(async () => { await api('/sites/' + s.id, 'PUT', { provider: 'nvidia', model: id }); await refresh(); }, `${s.id} now uses ${id}`);
+      } }, 'Assign picked model')));
+  }
+
+  const prompt = h('textarea', { rows: 3, placeholder: 'Ask something (Cmd/Ctrl + Enter to send)', 'aria-label': 'Prompt' });
+  prompt.value = nv.draft; prompt.addEventListener('input', () => { nv.draft = prompt.value; });
+  const system = h('textarea', { rows: 2, maxlength: 4000, 'aria-label': 'Instructions' });
+  system.value = nv.system; system.addEventListener('input', () => { nv.system = system.value; });
+  const sendBtn = h('button', { class: 'primary', type: 'button', disabled: !hasKey || !nvPicked(), onclick: () => send() }, 'Send');
+  prompt.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } });
+  function paintChat() {
+    log.replaceChildren(...nv.chat.map((x) => h('div', { class: 'bubble ' + (x.error ? 'tool' : x.role) }, h('div', { class: 'bubble-role' }, x.error ? 'Error' : x.role === 'user' ? 'You' : x.model), h('div', { class: 'bubble-text' }, x.content), x.meta ? h('div', { class: 'meta' }, x.meta) : null)));
+    sendBtn.disabled = nv.asking || !hasKey || !nvPicked();
+    status.textContent = nv.asking ? 'Waiting for ' + nvPicked() + '…' : '';
+  }
+  async function send() {
+    const content = prompt.value.trim();
+    if (!content || sendBtn.disabled) return;
+    const chat = nv.chat; // Clear starts a new list; a late answer then lands in the old one
+    chat.push({ role: 'user', content }); nv.draft = prompt.value = ''; nv.asking = true; paintChat();
+    // Answered turns only (a failed question is dropped), newest few, always starting with a question.
+    const turns = chat.slice(0, -1).filter((x, i, a) => !x.error && !(x.role === 'user' && a[i + 1]?.error));
+    let r;
+    try { r = await api('/nvidia/chat', 'POST', { model: nvPicked(), system: nv.system, messages: [...turns.slice(-8), { role: 'user', content }].map(({ role, content: text }) => ({ role, content: text.slice(0, 2500) })) }); }
+    catch (e) { r = { ok: false, error: e.message }; }
+    chat.push(r.ok ? { role: 'assistant', model: r.model, content: r.reply, meta: took2(r) } : { role: 'assistant', error: true, content: nvError(r) });
+    nv.asking = false; gotUsage(r); paintChat(); settle();
+  }
+
+  async function load(again) {
+    const loading = loadNvidia(again);
+    paintDetails();
+    const before = nv.info;
+    await loading;
+    paintDetails(); combo.reload();
+    if (nv.info !== before) settle();
+  }
+  paintConnection(); paintDetails(); paintUsage(); paintWhere(); paintChat();
+  load(false);
+  return [h('div', { class: 'stack' },
+    h('div', { class: 'grid2' }, keyRow('nvidia', 'NVIDIA NIM API'), connection),
+    h('div', { class: 'sub' }, h('h3', null, 'Model', count),
+      h('div', { class: 'nv-pick' }, combo.el, filter, refreshBtn, saveBtn), details),
+    h('div', { class: 'sub' }, h('h3', null, 'Playground'), log, status,
+      h('details', { class: 'mmore', open: Boolean(nv.system) }, h('summary', null, 'Instructions'), system),
+      h('div', { class: 'mt' }, prompt),
+      h('div', { class: 'actions mt' }, sendBtn, h('button', { type: 'button', onclick: () => { nv.chat = []; paintChat(); } }, 'Clear'))),
+    h('div', { class: 'grid2' }, where, usage))];
 }
 
 function ollamaPanel() {

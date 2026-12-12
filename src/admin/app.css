@@ -108,6 +108,16 @@ details.add > div { padding: 0 12px 12px; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; width: fit-content; }
 .seg button { border: 0; border-radius: 0; padding: 8px 18px; background: transparent; font-weight: 600; }
 .seg button.on { background: var(--violet); color: #fff; }
+.combo { position: relative; min-width: 0; }
+.combo-list { position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 4px); max-height: 320px; overflow: auto; padding: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 30px rgba(0, 0, 0, .18); }
+.combo-list[hidden] { display: none; }
+.combo-list button { width: 100%; display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 5px 8px; border: 0; background: transparent; text-align: left; }
+.combo-list .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.combo-list button:hover, .combo-list button.at { background: var(--field); color: var(--accent); }
+.combo-list .empty { padding: 8px; }
+.nv-pick { display: grid; grid-template-columns: minmax(0, 1fr) 160px auto auto; gap: 8px; align-items: start; }
+.nv-error { color: var(--red); }
+@media (max-width: 720px) { .nv-pick { grid-template-columns: 1fr 1fr; } .nv-pick .combo { grid-column: 1 / -1; } }
 .fborder { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
 .fborder select { width: auto; padding: 4px 8px; }
 .fbstep { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 10px; font-weight: 600; }

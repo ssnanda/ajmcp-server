@@ -3,6 +3,7 @@ import { buildSystemPrompt } from './knowledge.js';
 import { request as httpRequest } from 'node:http';
 import { applyMaster, timeoutMs } from './master.js';
 import { withFallback } from './fallback.js';
+import { nvidiaUsage } from './nvidia-usage.js';
 
 export class InputError extends Error {
   constructor(message, status = 400) { super(message); this.name = 'InputError'; this.status = status; }
@@ -47,7 +48,7 @@ async function fetchModel(fetchFn, url, options, timeoutMs) {
     }
     if (response.status === 429) throw new ProviderError('provider_rate_limited', 503);
     if (response.status === 401 || response.status === 403) throw new ProviderError('provider_auth_failed', 503);
-    throw new ProviderError('provider_request_failed');
+    throw new ProviderError('provider_request_failed', 502, `HTTP ${response.status}`); // detail: admin screens only
   }
   try { return await response.json(); } catch { throw new ProviderError('provider_invalid_response'); }
 }
@@ -144,10 +145,11 @@ async function callProvider(site, validated, config, fetchFn) {
   if (provider === 'nvidia') {
     if (!config.nvidiaApiKey) throw new ProviderError('provider_not_configured', 503);
     const history = site.systemPrompt ? [{ role: 'system', content: site.systemPrompt }, ...validated] : validated;
-    const data = await fetchModel(fetchFn, 'https://integrate.api.nvidia.com/v1/chat/completions', {
+    const data = await fetchModel(nvidiaUsage.wrap(fetchFn), 'https://integrate.api.nvidia.com/v1/chat/completions', {
       method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${config.nvidiaApiKey}` },
       body: JSON.stringify({ model, messages: history, max_tokens: site.assistant ? 8000 : 1024, stream: false })
     }, timeoutMs(config, provider, model, config.providerTimeoutMs));
+    nvidiaUsage.tokens(data?.usage);
     const text = typeof data?.choices?.[0]?.message?.content === 'string' ? data.choices[0].message.content.trim() : '';
     if (!text) throw new ProviderError('provider_empty_reply');
     return { text, provider, model, usage: data.usage || null };

@@ -185,9 +185,9 @@ export class SettingsStore {
   constructor(config) {
     this.config = config;
     this.file = config.dataDir ? join(config.dataDir, 'settings.json') : '';
-    this.env = { openai: config.openaiApiKey, anthropic: config.anthropicApiKey, nvidia: config.nvidiaApiKey, claude: config.claudeOauthToken, copilot: config.copilotToken, passwordHash: config.adminPasswordHash };
+    this.env = { openai: config.openaiApiKey, anthropic: config.anthropicApiKey, nvidia: config.nvidiaApiKey, claude: config.claudeOauthToken, copilot: config.copilotToken, nvidiaModel: config.nvidiaModel || '', passwordHash: config.adminPasswordHash };
     this.envMaster = { provider: config.master ? config.master.provider : '', models: { ...emptyMaster().models, ...(config.master ? config.master.models : {}) }, fallback: [...((config.master && config.master.fallback) || [])] };
-    this.state = { sites: undefined, keys: {}, passwordHash: '', passwordBase: '', master: undefined, timeouts: {}, connections: [], apiTokens: [], github: cleanGithub(), roadmap: cleanRoadmap(DEFAULT_ROADMAP) };
+    this.state = { sites: undefined, keys: {}, passwordHash: '', passwordBase: '', master: undefined, nvidiaModel: '', timeouts: {}, connections: [], apiTokens: [], github: cleanGithub(), roadmap: cleanRoadmap(DEFAULT_ROADMAP) };
     this.onSitesChanged = null;   // (ids, reason) => void; set by the GitHub sync
   }
 
@@ -204,6 +204,7 @@ export class SettingsStore {
       passwordHash: String(data.passwordHash || ''),
       passwordBase: String(data.passwordBase || ''),
       master: data.master && typeof data.master === 'object' ? cleanMaster(data.master) : undefined,
+      nvidiaModel: MODEL_RE.test(String(data.nvidiaModel || '')) ? String(data.nvidiaModel) : '',
       timeouts: cleanTimeouts(data.timeouts),
       connections: cleanConnections(data.connections),
       apiTokens: cleanApiTokens(data.apiTokens),
@@ -220,6 +221,7 @@ export class SettingsStore {
     config.openaiApiKey = state.keys.openai || env.openai;
     config.anthropicApiKey = state.keys.anthropic || env.anthropic;
     config.nvidiaApiKey = state.keys.nvidia || env.nvidia;
+    config.nvidiaModel = state.nvidiaModel || env.nvidiaModel; // for NVIDIA calls with no model of their own
     config.claudeOauthToken = state.keys.claude || env.claude;
     config.copilotToken = state.keys.copilot || env.copilot;
     config.timeouts = state.timeouts || {};
@@ -233,7 +235,7 @@ export class SettingsStore {
     try {
       mkdirSync(this.config.dataDir, { recursive: true });
       const tmp = `${this.file}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ sites: next.sites, keys: next.keys, passwordHash: next.passwordHash, passwordBase: next.passwordBase, master: next.master, timeouts: next.timeouts, connections: next.connections || [], apiTokens: next.apiTokens || [], github: next.github || cleanGithub(), githubStatus: cleanGithubStatus(next.githubStatus), roadmap: next.roadmap || [] }, null, 2) + '\n', { mode: 0o600 });
+      writeFileSync(tmp, JSON.stringify({ sites: next.sites, keys: next.keys, passwordHash: next.passwordHash, passwordBase: next.passwordBase, master: next.master, nvidiaModel: next.nvidiaModel || '', timeouts: next.timeouts, connections: next.connections || [], apiTokens: next.apiTokens || [], github: next.github || cleanGithub(), githubStatus: cleanGithubStatus(next.githubStatus), roadmap: next.roadmap || [] }, null, 2) + '\n', { mode: 0o600 });
       renameSync(tmp, this.file);
     } catch (error) {
       if (error instanceof StoreError) throw error;
@@ -551,6 +553,13 @@ export class SettingsStore {
   /** The master AI switch: provider '' (off) | claude | codex | antigravity, plus an optional model for each. */
   setMaster(input) {
     this.write({ ...this.state, sites: this.state.sites ?? this.sites(), master: cleanMaster(input, (this.state.master || this.envMaster).fallback) });
+  }
+
+  /** Default NVIDIA model; '' = back to NVIDIA_NIM_MODEL from the deployment. Never changes who uses NVIDIA. */
+  setNvidiaModel(value) {
+    const model = String(value ?? '').trim();
+    if (model && !MODEL_RE.test(model)) throw new StoreError('invalid_model');
+    this.write({ ...this.state, sites: this.state.sites ?? this.sites(), nvidiaModel: model });
   }
 
   /** Time limits in seconds, keyed by model id or provider; {} clears them all. */

@@ -26,6 +26,14 @@ The `examples/sites.example.json` deliberately contains nonfunctional placeholde
 
 NVIDIA NIM is provider `nvidia`. The admin can save its API key, discover hosted models, select one per assistant, or route all assistants through NVIDIA with the master switch. Hosted calls use NVIDIA's fixed OpenAI-compatible endpoint. Settings → Roadmap provides a persistent operator checklist; FCC review items are documented in `docs/ROADMAP.md`.
 
+AI Providers → NVIDIA NIM:
+
+- **Models** come from `GET /v1/models` with the saved key (cached 1 h, Refresh asks again). Free-endpoint, partner and capability labels come from the public search behind build.nvidia.com, matched by publisher and name; it is undocumented, so a missing answer only means missing labels. Context window is shown when NVIDIA sends it.
+- **Default model** is saved in `DATA_DIR/settings.json` (over `NVIDIA_NIM_MODEL`) and is used by NVIDIA calls with no model of their own: the master switch on NVIDIA, assistants set to NVIDIA with a blank model, and the fallback order. Saving it moves nobody to NVIDIA.
+- **Test Connection** makes a real one-word call, because NVIDIA's model list also answers for a wrong key. Test and playground ignore the master switch and the fallback order.
+- **Usage** counts AJMCP's own calls per UTC day (`DATA_DIR/nvidia-usage.json`, 30 days); limits appear only if NVIDIA returns them in response headers.
+- All calls go to `https://integrate.api.nvidia.com/v1`. Paid third-party partners are named, never called.
+
 ## Build one image with independently pinned CLIs
 
 Run `CONTAINER_ENGINE=podman ./scripts/build-image.sh your-registry/ajmcp-server:0.1.0`. Docker works too with `CONTAINER_ENGINE=docker`.
