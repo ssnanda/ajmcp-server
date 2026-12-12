@@ -37,6 +37,8 @@ AI Providers → CLI versions compares each pinned and installed version with np
 `./bin/3-oc-deploy.sh` performs that stable-version check automatically before its version-bump prompt, updates only pins that are newer, and then builds with the resolved versions. Use `--keep-tool-versions` for a deliberate pinned rollback or reproducible rebuild without contacting npm.
 Preview what deployment would update with `npm run tools:refresh -- --dry-run`.
 
+`./bin/4-daily-cli-update.sh install` makes a Mac check npm once a day and deploy newer CLIs by itself (LaunchAgent; needs a valid `oc login`, and skips when the checkout has unreleased work). `status`, `check`, `run` and `uninstall` are the other commands.
+
 ## OpenShift
 
 See [deploy/README.md](deploy/README.md), [deploy/openshift.yaml](deploy/openshift.yaml), and [deploy/secret.example.yaml](deploy/secret.example.yaml). The example runs one replica, TLS edge route, non-root image, read-only filesystem, and separate Secrets. Single-node OpenShift is appropriate for an initial deployment but not HA.
