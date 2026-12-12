@@ -1,5 +1,8 @@
 // Fallback order: when the AI an assistant runs on fails, the same question goes to the next one in the order set under
-// the AI master switch. A model that just failed is skipped for a while, so the next customer does not wait for it again.
+// the AI master switch. A model that just failed is skipped for a while, so the next customer does not wait for it again;
+// a subscription that ran out of usage is skipped until it resets (reset-time.js), also across restarts.
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { MASTER_PROVIDERS, PROVIDER_OF, masterOf } from './master.js';
 import { CLI_PROVIDERS, cliLoggedIn, isCliProvider } from './cli.js';
 
@@ -12,28 +15,66 @@ const MIN_ATTEMPT_MS = 8_000;
 const MINUTE = 60_000;
 // Out of credit or logged out does not fix itself within seconds; anything else may be a one-off.
 const LONG = new Set(['cli_usage_limit', 'cli_login_expired', 'provider_out_of_credit', 'provider_auth_failed', 'provider_not_configured', 'cli_unavailable']);
-const health = new Map(); // "provider|model" -> { provider, code, at, until }; in memory only
+const health = new Map(); // "provider|model", or "provider|*" when the whole subscription is used up -> { provider, code, at, until }
 const keyOf = (site) => `${site.provider}|${site.model || ''}`;
+const wholeKey = (site) => `${site.provider}|*`;
+/** The entry that keeps this AI out the longest. */
+const entryOf = (site) => [health.get(keyOf(site)), health.get(wholeKey(site))].filter(Boolean).sort((a, b) => b.until - a.until)[0];
+
+let file = ''; // '' = memory only
+/** Loads the saved usage limits. Other failures are short and stay in memory. */
+export function openHealth(dataDir, now = Date.now()) {
+  health.clear();
+  file = dataDir ? join(dataDir, 'ai-limits.json') : '';
+  if (!file) return;
+  try {
+    for (const [key, h] of Object.entries(JSON.parse(readFileSync(file, 'utf8')))) {
+      if (key.includes('|') && h && typeof h.provider === 'string' && h.until > now && h.at <= now) health.set(key, { provider: h.provider, code: 'cli_usage_limit', at: h.at, until: h.until });
+    }
+  } catch { /* nothing saved yet */ }
+}
+function save() {
+  if (!file) return;
+  try {
+    mkdirSync(join(file, '..'), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(Object.fromEntries([...health].filter(([, h]) => h.code === 'cli_usage_limit'))) + '\n', { mode: 0o600 });
+    renameSync(tmp, file);
+  } catch { /* the limit is still known in memory */ }
+}
 const modelOf = (site, config) => site.model
   || (site.provider === 'openai' ? config.openaiModel : site.provider === 'anthropic' ? config.anthropicModel : site.provider === 'nvidia' ? config.nvidiaModel : site.provider === 'ollama' ? config.ollamaModel : '')
   || 'default';
 const publicFailure = (site, error, config) => ({ provider: site.provider, model: modelOf(site, config), code: error.code });
 
-export function noteFailure(site, code, now = Date.now()) {
+/** `error`: { code, limit } of a failed call. */
+export function noteFailure(site, { code, limit }, now = Date.now()) {
   if (code === 'busy') return; // our own concurrency cap, says nothing about the AI
-  health.set(keyOf(site), { provider: site.provider, code, at: now, until: now + (LONG.has(code) ? 10 * MINUTE : MINUTE) });
+  const until = limit?.until || now + (LONG.has(code) ? 10 * MINUTE : MINUTE);
+  const key = limit?.until && !limit.modelOnly ? wholeKey(site) : keyOf(site);
+  // A used-up AI is still tried when everything else fails; a timeout then must not shorten its wait.
+  if (code !== 'cli_usage_limit' && (entryOf(site)?.until || 0) > until) return;
+  health.set(key, { provider: site.provider, code, at: now, until });
+  if (code === 'cli_usage_limit') save();
 }
-export const noteSuccess = (site) => { health.delete(keyOf(site)); };
-/** After a new login or key: try everything again at once. */
-export const clearHealth = () => health.clear();
-const cooling = (site, now) => (health.get(keyOf(site))?.until || 0) > now;
+export function noteSuccess(site) {
+  const limited = entryOf(site)?.code === 'cli_usage_limit';
+  health.delete(keyOf(site)); health.delete(wholeKey(site));
+  if (limited) save();
+}
+/** After a new login or key, or a passed test: try that AI again at once. No provider = all of them. */
+export function clearHealth(provider = '') {
+  for (const [key, h] of health) if (!provider || h.provider === provider) health.delete(key);
+  save();
+}
+const cooling = (site, now) => (entryOf(site)?.until || 0) > now;
 
-/** Last failure per master choice ('claude', 'codex' ...) that is still being skipped, for the admin screen. */
+/** Failure per master choice ('claude', 'codex' ...) that keeps it skipped the longest, for the admin screen. */
 export function healthView(now = Date.now()) {
   const out = {};
   for (const h of health.values()) {
     const name = MASTER_PROVIDERS.find((p) => PROVIDER_OF[p] === h.provider);
-    if (name && h.until > now && !(out[name]?.at > h.at)) out[name] = { code: h.code, at: h.at, until: h.until };
+    if (name && h.until > now && !(out[name]?.until > h.until)) out[name] = { code: h.code, at: h.at, until: h.until };
   }
   return out;
 }
@@ -65,7 +106,7 @@ export async function withFallback(site, config, call, { now = Date.now } = {}) 
   const start = now();
   const chain = providerChain(site, config, start);
   const failed = [];
-  const skipped = chain[0].provider !== site.provider ? `${site.provider} (${health.get(keyOf(site))?.code || 'failed'}, skipped)` : '';
+  const skipped = chain[0].provider !== site.provider ? `${site.provider} (${entryOf(site)?.code || 'failed'}, skipped)` : '';
   const trail = () => [skipped, ...failed.map((f) => `${f.site.provider} (${f.error.code})`)].filter(Boolean).join(' → ');
   for (const [i, candidate] of chain.entries()) {
     const left = TOTAL_MS - (now() - start);
@@ -80,9 +121,9 @@ export async function withFallback(site, config, call, { now = Date.now } = {}) 
       return trail() ? { ...reply, fallback: trail(), modelFailures: failed.map((item) => publicFailure(item.site, item.error, config)) } : reply;
     } catch (error) {
       if (!error || typeof error.code !== 'string' || error.name === 'InputError') throw error;
-      noteFailure(candidate, error.code, now());
+      noteFailure(candidate, error, now());
       failed.push({ site: candidate, error });
-      if (!last) console.info(JSON.stringify({ event: 'ai_fallback', site: site.id, from: candidate.provider, error: error.code, to: chain[i + 1].provider }));
+      if (!last) console.info(JSON.stringify({ event: 'ai_fallback', site: site.id, from: candidate.provider, error: error.code, to: chain[i + 1].provider, ...(error.limit?.until ? { until: new Date(error.limit.until).toISOString() } : {}) }));
     }
   }
   const { error } = failed[0];

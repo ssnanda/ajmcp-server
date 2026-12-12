@@ -4,12 +4,14 @@ import { spawn, execFile } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { timeoutMs } from './master.js';
+import { limitInfo } from './reset-time.js';
 
 export const CLI_PROVIDERS = Object.freeze({ 'claude-cli': 'claude', 'codex-cli': 'codex', 'antigravity-cli': 'agy', 'copilot-cli': 'copilot' });
 export const isCliProvider = (provider) => Object.hasOwn(CLI_PROVIDERS, provider);
 
 export class CliError extends Error {
-  constructor(code, status = 502, detail = '') { super(code); this.name = 'CliError'; this.code = code; this.status = status; this.detail = detail; }
+  /** `limit` (usage limits only): { until, modelOnly } from reset-time.js. */
+  constructor(code, status = 502, detail = '', limit = null) { super(code); this.name = 'CliError'; this.code = code; this.status = status; this.detail = detail; this.limit = limit; }
 }
 
 export const cliHome = (config) => config.dataDir ? join(config.dataDir, 'home') : (process.env.HOME || '/tmp');
@@ -19,7 +21,7 @@ function cliEnv(config, binary) {
   // and so SITES_JSON, ADMIN_TOKEN, provider keys etc. are never visible to a model-driven tool.
   const env = {
     PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
-    HOME: cliHome(config), LANG: 'C.UTF-8', TERM: 'dumb', CI: 'true', DISABLE_AUTOUPDATER: '1'
+    HOME: cliHome(config), LANG: 'C.UTF-8', TZ: 'UTC', TERM: 'dumb', CI: 'true', DISABLE_AUTOUPDATER: '1'
   };
   if (binary === 'claude' && config.claudeOauthToken) env.CLAUDE_CODE_OAUTH_TOKEN = config.claudeOauthToken;
   if (binary === 'copilot' && config.copilotToken) env.COPILOT_GITHUB_TOKEN = config.copilotToken;
@@ -76,6 +78,18 @@ function buildPrompt(system, messages, raw = false) {
   return `${system ? `${system}\n\n` : ''}Conversation so far:\n\n${turns}\n\nWrite only the assistant's next reply.`;
 }
 
+/** What the CLI itself reported. Codex prints the whole prompt to stderr first: that part is the customer's text, not an error. */
+function ownOutput(stderr, prompt) {
+  const end = prompt.trim().slice(-200);
+  const at = end ? stderr.lastIndexOf(end) : -1;
+  return at < 0 ? stderr : stderr.slice(at + end.length);
+}
+
+function failure(text, detail) {
+  const code = cliFailureCode(text);
+  return new CliError(code, 502, detail, code === 'cli_usage_limit' ? limitInfo(text) : null);
+}
+
 let active = 0;
 
 /**
@@ -87,13 +101,13 @@ let active = 0;
 export function cliFailureCode(stderr) {
   const t = String(stderr || '');
   if (/refresh token was already used|token_expired|authentication token is expired|not logged in|please (log|sign) in again|401 unauthorized|invalid[_ ]api[_ ]key|OAuth token has expired/i.test(t)) return 'cli_login_expired';
-  if (/usage limit|rate limit|quota|too many requests|429|credit balance is too low|out of credits|hit your [\w\s-]{0,24}limit/i.test(t)) return 'cli_usage_limit';
+  if (/usage limit|rate limit|quota|too many requests|429|credit balance is too low|out of credits|spend cap|hit your [\w\s-]{0,24}limit/i.test(t)) return 'cli_usage_limit';
   return 'cli_failed';
 }
 
 // A CLI may print its own limit or login notice as if it were the answer. Short and at the very start only, so a real
 // reply that mentions a limit is never mistaken for one. Without this a customer would be sent the notice.
-const NOTICE = /^(Claude AI usage limit reached|You've hit your [\w\s-]{0,24}limit|Credit balance is too low|Invalid API key|Please run \/login|OAuth token has expired)/i;
+const NOTICE = /^(Claude AI usage limit reached|You['’]ve hit your [\w\s-]{0,24}limit|Credit balance is too low|Invalid API key|Please run \/login|OAuth token has expired)/i;
 
 /**
  * One model call through a CLI. The prompt goes through stdin (no argv size limit); stderr is never
@@ -138,16 +152,22 @@ export function runCli(site, messages, config, { spawnFn = spawn, debug = false 
     let stdout = ''; let stderr = ''; let exceeded = false; let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeoutMs(config, site.provider, model, config.agentTimeoutMs));
     child.stdout?.on('data', (chunk) => { stdout += chunk.toString('utf8'); if (stdout.length > 65536) { exceeded = true; child.kill('SIGKILL'); } });
-    // stderr is kept (bounded) to name known failures; its text is returned only with `debug`.
-    child.stderr?.on('data', (chunk) => { if (stderr.length < 8000) stderr += chunk.toString('utf8'); });
+    // The end of stderr is kept to name known failures (the error comes last); its text is returned only with `debug`.
+    child.stderr?.on('data', (chunk) => { stderr = (stderr + chunk.toString('utf8')).slice(-8000); });
     child.once('error', () => finish(reject, new CliError('cli_unavailable', 503)));
     child.once('close', (code) => {
       if (timedOut) return finish(reject, new CliError('provider_timeout', 504));
       if (exceeded) return finish(reject, new CliError('cli_output_too_large'));
-      if (code !== 0) return finish(reject, new CliError(cliFailureCode(`${stderr}\n${stdout.slice(-500)}`), 502, debug ? (stderr.trim() || stdout.trim()).slice(-300) : ''));
+      if (code !== 0) {
+        const own = ownOutput(stderr, prompt);
+        return finish(reject, failure(`${own}\n${stdout.slice(-500)}`, debug ? (own.trim() || stdout.trim()).slice(-300) : ''));
+      }
       if (!stdout.trim()) return finish(reject, new CliError('provider_empty_reply'));
       const notice = stdout.trim().length < 300 && NOTICE.exec(stdout.trim());
-      if (notice) return finish(reject, new CliError(/limit|credit/i.test(notice[0]) ? 'cli_usage_limit' : 'cli_login_expired', 502, debug ? stdout.trim() : ''));
+      if (notice) {
+        const limited = /limit|credit/i.test(notice[0]);
+        return finish(reject, new CliError(limited ? 'cli_usage_limit' : 'cli_login_expired', 502, debug ? stdout.trim() : '', limited ? limitInfo(stdout) : null));
+      }
       finish(resolve, { text: stdout.trim(), provider: site.provider, model: model || `${binary} default`, usage: null });
     });
     child.stdin?.on('error', () => { /* process exited early; close handler reports it */ });

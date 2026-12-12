@@ -4,8 +4,9 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
-import { ATTEMPT_MS, clearHealth, healthView, providerChain, withFallback } from '../src/fallback.js';
+import { ATTEMPT_MS, clearHealth, healthView, noteFailure, openHealth, providerChain, withFallback } from '../src/fallback.js';
 import { runCli, cliFailureCode } from '../src/cli.js';
+import { limitInfo, parseResetTime } from '../src/reset-time.js';
 import { generateReply, ProviderError } from '../src/provider.js';
 import { SettingsStore } from '../src/store.js';
 
@@ -101,4 +102,56 @@ test('the order is validated, saved, and kept when only the switch changes', () 
   store.setMaster({ provider: 'claude' });
   store.load();
   assert.deepEqual(config.master.fallback, ['antigravity', 'claude']);
+});
+
+const NOW = Date.parse('2026-12-12T04:52:00Z');
+const iso = (text) => { const t = parseResetTime(text, NOW); return t ? new Date(t).toISOString().slice(0, 16) : ''; };
+const HOUR = 3_600_000;
+
+test('reads the reset time from what each CLI prints', () => {
+  assert.equal(iso('You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 7:11 AM.'), '2026-12-12T07:11');
+  assert.equal(iso('You’ve hit your usage limit. Try again at Dec 14th, 2026 3:05 PM.'), '2026-12-14T15:05');
+  assert.equal(iso("You've hit your 5-hour limit · resets 1:40am (America/New_York)"), '2026-12-12T06:40');
+  assert.equal(iso("You've hit your weekly limit · resets Jan 2, 3pm (America/New_York)"), '2027-01-02T20:00');
+  assert.equal(iso("You've hit your limit · resets 3am"), '2026-12-13T03:00'); // already past today
+  assert.equal(iso('try again at 4:51 AM.'), '2026-12-12T04:51'); // seconds dropped: now, not tomorrow
+  assert.equal(iso('Claude AI usage limit reached|1765500000'), new Date(1765500000000).toISOString().slice(0, 16));
+  assert.equal(iso('Your quota will reset after 2h30m0s.'), '2026-12-12T07:22');
+  assert.equal(iso('resets in 3 hours'), '2026-12-12T07:52');
+  assert.equal(iso('or try again later.'), '');
+});
+
+test('no reset time means 5 hours; a plain rate limit does not', () => {
+  assert.equal(limitInfo('You’ve hit your usage limit. Try again later.', NOW).until, NOW + 5 * HOUR);
+  assert.equal(limitInfo('429 Too Many Requests', NOW).until, 0);
+  assert.equal(limitInfo('You’ve hit your usage limit for gpt-x. Switch to another model now, or try again later.', NOW).modelOnly, true);
+});
+
+test('Codex: the limit is found behind a long echoed prompt, and prompt text is never taken for an error', async () => {
+  const codex = { id: 'a', provider: 'codex-cli', model: '', systemPrompt: 'Our rate limit is 429 per day. '.repeat(600) };
+  const config = { dataDir: '', maxCliConcurrent: 2, agentTimeoutMs: 5000, agentWorkspace: '/tmp' };
+  const ask = (tail) => runCli(codex, [{ role: 'user', content: 'x' }], config, { spawnFn: () => {
+    const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.kill = () => {};
+    child.stdin = { on() {}, end(prompt) { setImmediate(() => { child.stderr.emit('data', Buffer.from(`OpenAI Codex\n--------\nuser\n${prompt}\n${tail}`)); child.emit('close', 1); }); } };
+    return child;
+  } });
+  await assert.rejects(ask('ERROR: You’ve hit your usage limit. Try again later.\n'), (e) => e.code === 'cli_usage_limit' && e.limit.until > Date.now() + 4.9 * HOUR);
+  await assert.rejects(ask('ERROR: stream disconnected\n'), (e) => e.code === 'cli_failed' && !e.limit);
+});
+
+test('a used-up subscription is skipped until it resets, for every model and after a restart', () => {
+  const config = setup(); const dir = mkdtempSync(join(tmpdir(), 'ajmcp-lim-'));
+  openHealth(dir, NOW);
+  noteFailure(site, { code: 'cli_usage_limit', limit: { until: NOW + 3 * HOUR, modelOnly: false } }, NOW);
+  noteFailure(site, { code: 'provider_timeout' }, NOW + HOUR); // tried as the last resort: does not shorten the wait
+  openHealth(dir, NOW + HOUR);
+  assert.equal(names(providerChain({ ...site, model: 'haiku' }, config, NOW + 2 * HOUR))[0], 'copilot-cli');
+  assert.equal(healthView(NOW + 2 * HOUR).claude.until, NOW + 3 * HOUR);
+  assert.equal(names(providerChain(site, config, NOW + 3 * HOUR))[0], 'claude-cli');
+  clearHealth('codex-cli'); // another AI's login leaves it alone
+  assert.ok(healthView(NOW + 2 * HOUR).claude);
+  clearHealth('claude-cli');
+  openHealth(dir, NOW + HOUR);
+  assert.deepEqual(healthView(NOW + HOUR), {});
+  openHealth('');
 });

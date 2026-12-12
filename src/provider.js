@@ -9,7 +9,7 @@ export class InputError extends Error {
   constructor(message, status = 400) { super(message); this.name = 'InputError'; this.status = status; }
 }
 export class ProviderError extends Error {
-  constructor(code, status = 502, detail = '') { super(code); this.name = 'ProviderError'; this.code = code; this.status = status; this.detail = detail; }
+  constructor(code, status = 502, detail = '', limit = null) { super(code); this.name = 'ProviderError'; this.code = code; this.status = status; this.detail = detail; this.limit = limit; }
 }
 
 export function validateMessages(messages, config) {
@@ -108,7 +108,7 @@ async function callProvider(site, validated, config, fetchFn) {
   if (isCliProvider(provider)) {
     try { return await runCli(site, validated, config); }
     catch (error) {
-      if (error instanceof CliError) throw new ProviderError(error.code, error.status, error.detail);
+      if (error instanceof CliError) throw new ProviderError(error.code, error.status, error.detail, error.limit);
       throw error;
     }
   }

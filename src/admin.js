@@ -8,7 +8,7 @@ import { CliError, cliStatus, cliModels, isCliProvider, runCli, saveCodexAuth, s
 import { masterOf, applyMaster, MASTER_LABELS, MASTER_PROVIDERS, PROVIDER_OF } from './master.js';
 import { createNvidia, NVIDIA_BASE } from './nvidia.js';
 import { nvidiaUsage } from './nvidia-usage.js';
-import { clearHealth, healthView, isReady } from './fallback.js';
+import { clearHealth, healthView, isReady, noteFailure, openHealth } from './fallback.js';
 import { generateReply, listNvidiaModels, listOllamaModels, ProviderError, InputError } from './provider.js';
 import { APP_VERSION } from './version.js';
 import { knowledgeChars } from './knowledge.js';
@@ -112,6 +112,7 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
   const freebuff = new FreebuffTerminal(config);
   const nvidia = createNvidia({ config, fetchFn });
   nvidiaUsage.open(config.dataDir);
+  openHealth(config.dataDir);
   // Sessions survive restarts and deploys: they are kept (hashed) in DATA_DIR/sessions.json. Each one is
   // tied to the current admin password, so a password change or --reset-admin signs everything out.
   const sha = (value) => createHash('sha256').update(String(value)).digest('hex');
@@ -513,22 +514,23 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
         const value = body[provider];
         if (value !== null && typeof value !== 'string') throw new AdminError('invalid_api_key');
         store.setKey(provider, value);
+        clearHealth(provider);
       }
-      clearHealth();
       return send(res, 200, stateView().keys);
     }
     if (method === 'PUT' && path === '/admin/api/cli') {
       if ('claudeToken' in body) {
         if (body.claudeToken !== null && typeof body.claudeToken !== 'string') throw new AdminError('invalid_api_key');
         store.setKey('claude', body.claudeToken);
+        clearHealth('claude-cli');
       }
       if ('copilotToken' in body) {
         if (body.copilotToken !== null && typeof body.copilotToken !== 'string') throw new AdminError('invalid_api_key');
         store.setKey('copilot', body.copilotToken);
+        clearHealth('copilot-cli');
       }
-      if ('codexAuth' in body) saveCodexAuth(config, body.codexAuth);
-      if ('agyAuth' in body) saveAgyAuth(config, body.agyAuth);
-      clearHealth();
+      if ('codexAuth' in body) { saveCodexAuth(config, body.codexAuth); clearHealth('codex-cli'); }
+      if ('agyAuth' in body) { saveAgyAuth(config, body.agyAuth); clearHealth('antigravity-cli'); }
       return send(res, 200, await cliStatus(config));
     }
     const cliTest = /^\/admin\/api\/cli\/(claude|codex|antigravity|copilot)\/test$/.exec(path);
@@ -536,10 +538,13 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
       const provider = `${cliTest[1]}-cli`;
       try {
         const reply = await runCli({ provider, model: '', systemPrompt: '' }, [{ role: 'user', content: 'Reply with the single word OK.' }], config, { debug: true });
-        clearHealth(); // it works again: stop skipping it
+        clearHealth(provider); // it works again: stop skipping it
         return send(res, 200, { ok: true, reply: reply.text.slice(0, 80) });
       } catch (error) {
-        if (error instanceof CliError) return send(res, 200, { ok: false, error: error.code, detail: error.detail });
+        if (error instanceof CliError) {
+          if (error.code === 'cli_usage_limit') noteFailure({ provider, model: '' }, error);
+          return send(res, 200, { ok: false, error: error.code, detail: error.detail });
+        }
         throw error;
       }
     }

@@ -460,6 +460,7 @@ function cliRow(name, label, how, field, pasteAlt) {
     h('div', { class: 'actions mt' },
       h('button', { type: 'button', onclick: () => run(async () => {
         const r = await api('/cli/' + name + '/test', 'POST');
+        await refresh(); // the fallback order shows what the test found
         notice = r.ok ? { kind: 'ok', text: `${label}: replied “${r.reply}”` } : { kind: 'err', text: `${label}: test failed — ${words(r.error)}${r.detail ? ' — ' + r.detail : ''}` };
       }) }, 'Test'),
       isToken && info && info.tokenSet ? h('button', { class: 'danger', type: 'button', onclick: () => run(async () => { cli = await api('/cli', 'PUT', { [field]: null }); }, label + ' token removed') }, 'Remove') : null));
@@ -533,7 +534,13 @@ function fallbackRow(m) {
   const move = (i, by) => { const next = [...order]; [next[i], next[i + by]] = [next[i + by], next[i]]; save(next); };
   const status = (key) => {
     const bad = m.health && m.health[key];
-    if (bad) return h('span', { class: 'pill bad', title: 'Skipped until ' + new Date(bad.until).toLocaleTimeString() }, words(bad.code));
+    if (bad) {
+      const until = new Date(bad.until);
+      const today = until.toDateString() === new Date().toDateString();
+      const back = until.toLocaleString([], { ...(today ? {} : { month: 'short', day: 'numeric' }), hour: 'numeric', minute: '2-digit' });
+      return h('span', { class: 'pill bad', title: `Skipped until ${until.toLocaleString()}. A passed test in AI Providers ends this sooner.` },
+        bad.code === 'cli_usage_limit' ? `out of usage · back ${back}` : words(bad.code));
+    }
     return m.ready && !m.ready[key] ? h('span', { class: 'pill off', title: 'Skipped until it is set up in AI Providers' }, 'not set up') : null;
   };
   const icon = (label, title, onclick, disabled) => h('button', { type: 'button', class: 'fbtn', title, 'aria-label': title, onclick, disabled: disabled || null }, label);
