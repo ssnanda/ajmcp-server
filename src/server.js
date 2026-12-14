@@ -19,6 +19,9 @@ import { runAssistantTurn } from './assistant.js';
 import { SettingsStore } from './store.js';
 import { ActivityLog } from './activity.js';
 import { SpamFilter } from './filter.js';
+import { ActionStore, ACTION_ID_RE, cleanOffer, packOffer, actionLine } from './actions.js';
+import { StateStore, CALLER_STATES } from './lifecycle.js';
+import { maskSensitive } from './privacy.js';
 
 function json(res, status, data, requestId) {
   if (res.headersSent) return;
@@ -78,8 +81,17 @@ function requestPurpose(req, body) {
   if (PURPOSE_RE.test(given)) return given.toLowerCase();
   const msgs = body && Array.isArray(body.messages) ? body.messages : [];
   const text = typeof (body && body.message) === 'string' ? body.message : (msgs.find((m) => m && m.role === 'user') || {}).content;
-  return typeof text === 'string' && text.includes('<<<EMAIL') ? 'email-triage' : undefined;
+  if (typeof text !== 'string') return undefined;
+  // Older AJOps versions sent these through a customer assistant without saying so.
+  if (text.includes('<<<EMAIL')) return 'email-triage';
+  if (body.visitor || body.channel || body.leadTool) return undefined;   // a customer typed this: never taken for our own work
+  if (text.startsWith('Review one group of bookkeeping transactions')) return 'bookkeeping';
+  if (text.startsWith('Write the first text message our team sends to this lead')) return 'lead-outreach';
+  if (text.startsWith('A staff member is preparing a follow-up')) return 'lead-draft';
+  return undefined;
 }
+/** Back-office AI work, not a customer talking: no spam filter, follow-up, routing, actions or chat transcript. */
+const INTERNAL_PURPOSES = new Set(['email-triage', 'bookkeeping', 'lead-outreach', 'lead-draft', 'internal']);
 
 /** Short stable id for one chat, used only to group Activity rows. Never contains message text. */
 function conversationTag(conversationId, messages) {
@@ -123,6 +135,8 @@ function chatContext(body, sessionId) {
     // Which channel the visitor is on (text messages get short plain replies) and whether the caller can act on a human handoff.
     channel: body.channel === 'sms' ? 'sms' : 'chat',
     handoff: body.handoff === true,
+    // Things the caller knows to be true right now, e.g. that its team was already alerted to an emergency.
+    facts: (Array.isArray(body.facts) ? body.facts : []).slice(0, 3).map((f) => text(f, 300)).filter(Boolean),
     // Text-message conversations: a stable id (line + customer) so the server can remember which assistant is active.
     conversationKey: channelIsSms(body) && KEY_RE.test(String(body.conversationKey || '')) ? String(body.conversationKey) : ''
   };
@@ -141,8 +155,13 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
   // Inactivity follow-ups (src/followups.js): scheduled after AI answers, generated here, delivered by the caller.
   const followups = followupStore || new FollowupStore(config.dataDir);
   if (!followupStore) followups.load();
+  // Business actions the assistants ask for (src/actions.js) and the shared conversation states (src/lifecycle.js).
+  const actions = new ActionStore(config.dataDir);
+  actions.load();
+  const states = new StateStore(config.dataDir);
+  states.load();
   // Server-side follow-up eligibility: the spam filter's verdict and, for SMS, the routing session still being the same.
-  const followupDeps = { filterStatus: (key) => filter.statusOf(key), sessionStartOf: (site, key) => (convs.get(site, key) || {}).sessionStart || null };
+  const followupDeps = { stateOf: (key) => states.get(key), filterStatus: (key) => filter.statusOf(key), sessionStartOf: (site, key) => (convs.get(site, key) || {}).sessionStart || null };
   // The admin UI exists only when ADMIN_USER / ADMIN_PASSWORD_HASH are configured (see DATA_DIR).
   // Two-way GitHub sync of assistants: every saved change is queued for a commit (an import that came FROM
   // GitHub is skipped; it would only find identical files anyway).
@@ -150,8 +169,65 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
   store.onSitesChanged = (ids, reason) => { if (reason !== 'github') github.queuePush(ids, reason); };
   github.start();   // periodic GitHub check + pull (Settings › GitHub sync › Check GitHub every)
   const admin = config.adminUser
-    ? createAdmin({ config, store, stats, activity, convs, filter, followups, fetchFn, readBody, github })
+    ? createAdmin({ config, store, stats, activity, convs, filter, followups, actions, states, fetchFn, readBody, github })
     : null;
+
+  /** Runs the model until it answers the customer or needs an action AJOps has not run yet. A write that already
+   *  succeeded with the same arguments is answered from its earlier result, so it can never run twice. */
+  async function converse(run, acts, ckey) {
+    for (;;) {
+      const reply = await run();
+      filter.aiUsage(reply.usage);
+      const dup = reply.action && reply.action.effect === 'write' ? actions.duplicateOf(ckey, reply.action.name, reply.action.args) : null;
+      if (!dup) return reply;
+      acts.done.push({ name: reply.action.name, args: reply.action.args, status: dup.status === 'requested' ? 'pending' : dup.status, message: `Already done earlier in this conversation. ${dup.message}`.trim(), data: dup.data });
+    }
+  }
+
+  /** Records one finished AI turn of a customer conversation (filter, state, follow-up, transcript) and builds the response. */
+  function finishTurn({ site, body, meta, ckey, reply, note, context, messages, acts, hop, requestId, entryReply = {} }) {
+    const base = { requestId, site: site.id, ...(meta.sessionId != null ? { sessionId: meta.sessionId } : {}), senderName: 'AJMCP AI', provider: reply.provider, model: reply.model, usage: reply.usage, ...entryReply,
+      ...(Array.isArray(reply.modelFailures) && reply.modelFailures.length ? { modelFailures: reply.modelFailures } : {}) };
+    const assistant = reply.assistant || site.id;
+    const info = { channel: meta.channel, label: note.visitor || meta.label, assistant };
+    const add = (line) => { if (Array.isArray(note.transcript)) note.transcript.push(line); };
+    const suppressed = (decision, text) => {
+      note.filtered = `${decision.action}:${decision.kind}`;
+      add({ role: 'tool', name: 'filter', content: `${text} · ${decision.kind}: ${decision.reason}` });
+      followups.cancelConversation(ckey, 'spam_filter');
+      states.set(ckey, filter.statusOf(SpamFilter.key(meta)) === 'suspended' ? 'suspended' : 'spam', { ...info, reason: decision.reason });
+      return { ...base, assistant, reply: '', filtered: { action: 'filter', kind: decision.kind, reason: decision.reason }, state: states.get(ckey) };
+    };
+    const message = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
+    let { text = '', handoff } = reply;
+    if (reply.spam) {
+      const decision = filter.check({ text: message, sender: context.visitor, meta, aiSpam: reply.spam });
+      if (decision.action === 'filter') return suppressed(decision, 'Flagged as spam by the assistant, no reply sent');
+      handoff = 'The assistant was unsure about this message';   // protected sender or wording: a person looks at it
+    }
+    if (reply.abuse) {
+      const decision = filter.check({ text: message, sender: context.visitor, meta, aiAbuse: true });
+      if (decision.action === 'filter') return suppressed(decision, 'Suspended after repeated abuse, no reply sent');
+      note.filtered = 'ai_flagged';
+    }
+    if (reply.action) {
+      const rec = actions.request({ conversation: ckey, site: site.id, siteUuid: followupSiteUuid(body), assistant, channel: meta.channel, ...reply.action, visitor: info.label, hop,
+        turn: { messages, hop, context: { ...context, actions: undefined, routing: undefined }, offer: packOffer(acts.offer), done: acts.done, meta, siteUuid: followupSiteUuid(body), sessionStart: reply.sessionStart || null } });
+      add(actionLine(rec));
+      states.set(ckey, 'awaiting_action', { ...info, reason: rec.name });
+      return { ...base, assistant, ...(reply.routed ? { routed: reply.routed } : {}), reply: '', action: { id: rec.id, name: rec.name, args: reply.action.args }, state: 'awaiting_action' };
+    }
+    if (reply.actionError) note.actionError = reply.actionError;
+    add({ role: 'assistant', content: text });
+    followups.outcome(ckey, { lead: Boolean(reply.lead), handoff: handoff !== undefined });
+    states.set(ckey, handoff !== undefined ? 'human_requested' : 'awaiting_customer', { ...info, reason: handoff || '' });
+    // A plain answer schedules one inactivity follow-up; a handoff (waiting for a person), an abuse flag or an empty reply never does.
+    if (text && handoff === undefined && !reply.abuse) {
+      followups.schedule({ site: site.id, assistant, channel: meta.channel, sessionId: meta.sessionId, conversationKey: meta.conversationKey, siteUuid: followupSiteUuid(body), sessionStart: reply.sessionStart || null, visitor: info.label });
+    }
+    return { ...base, assistant, reply: text, ...(reply.lead ? { lead: reply.lead } : {}), ...(reply.leadError ? { leadError: reply.leadError } : {}), ...(handoff !== undefined ? { handoff } : {}), ...(reply.routed ? { routed: reply.routed } : {}), state: states.get(ckey) };
+  }
+
   return http.createServer(async (req, res) => {
     const id = randomUUID();
     const start = Date.now();
@@ -215,7 +291,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
         return json(res, status, {
           version: APP_VERSION, id: identity.id,
           kind: identity.kind, provider: effective?.provider || null, model: effective?.model || null,
-          endpoints: ['/v1/chat', '/v1/ajcore/reply', '/v1/assistant', '/v1/followups', '/mcp'],
+          endpoints: ['/v1/chat', '/v1/ajcore/reply', '/v1/actions', '/v1/conversations', '/v1/assistant', '/v1/followups', '/mcp'],
           agentsEnabled: identity.kind === 'admin' && config.enableAgentJobs
         }, id);
       }
@@ -249,13 +325,72 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
         const meta = filterMeta(site, body);
         if (path.endsWith('/status')) {
           if (!['restore', 'spam'].includes(body.status)) { status = 400; return json(res, status, { error: 'invalid_status' }, id); }
-          status = 200; return json(res, status, { ok: filter.setStatus(SpamFilter.key(meta), body.status, meta) }, id);
+          const ok = filter.setStatus(SpamFilter.key(meta), body.status, meta, typeof body.message === 'string' ? body.message.slice(0, 2000) : '');
+          const ckey = followupKey(meta, body);
+          if (body.status === 'spam') followups.cancelConversation(ckey, 'spam_filter');
+          states.set(ckey, body.status === 'spam' ? 'spam' : 'ai_active', { by: 'staff', channel: meta.channel, label: meta.label, reason: body.status === 'spam' ? 'Marked as spam' : 'Restored' });
+          status = 200; return json(res, status, { ok }, id);
         }
         if (typeof body.message !== 'string' || !body.message.trim()) { status = 400; return json(res, status, { error: 'invalid_message' }, id); }
         // A customer message is arriving on this conversation: a pending follow-up is cancelled now (the filter itself stays read-only).
         followups.customerActivity(followupKey(meta, body));
         const decision = filter.check({ text: body.message, sender: filterSender(body), meta, dryRun: true });
         status = 200; return json(res, status, { action: decision.action, kind: decision.kind, reason: decision.reason }, id);
+      }
+      // What only the caller sees: a person took over, the conversation was closed or handed back to the AI; and which
+      // business a conversation our team started belongs to.
+      if (req.method === 'POST' && (path === '/v1/conversations/state' || path === '/v1/conversations/assign')) {
+        const site = authorizeSite(identity);
+        if (!site) { status = 403; return json(res, status, { error: 'site_token_required' }, id); }
+        const body = (await readBody(req, 16_384)) || {};
+        const meta = filterMeta(site, body);
+        if (!meta.conversationKey && meta.sessionId == null) { status = 400; return json(res, status, { error: 'invalid_conversation' }, id); }
+        if (path.endsWith('/assign')) {
+          const target = config.sites.find((x) => x.id === body.assistant && !x.disabled);
+          if (!meta.conversationKey || !target || !(target.id === site.id || (site.transferTargets || []).includes(target.id))) { status = 400; return json(res, status, { error: 'invalid_assistant' }, id); }
+          status = 200; return json(res, status, { ok: convs.assign(site.id, meta.conversationKey, { assistant: target.id, about: typeof body.about === 'string' ? body.about : '' }) }, id);
+        }
+        if (!CALLER_STATES.includes(body.state)) { status = 400; return json(res, status, { error: 'invalid_state' }, id); }
+        const ckey = followupKey(meta, body);
+        if (body.state !== 'ai_active') followups.cancelConversation(ckey, body.state === 'human_active' ? 'staff_claimed' : body.state === 'human_requested' ? 'human_queue' : 'session_closed');
+        states.set(ckey, body.state, { by: body.by === 'staff' ? 'staff' : 'ajops', reason: typeof body.reason === 'string' ? body.reason : '', label: meta.label, channel: meta.channel });
+        status = 200; return json(res, status, { ok: true, state: body.state }, id);
+      }
+      // The outcome of an action the caller ran (src/actions.js). The assistant continues the same turn: the response is
+      // shaped like /v1/ajcore/reply and may ask for the next action.
+      if (req.method === 'POST' && path.startsWith('/v1/actions/')) {
+        const site = authorizeSite(identity);
+        if (!site) { status = 403; return json(res, status, { error: 'site_token_required' }, id); }
+        const m = /^\/v1\/actions\/([a-f0-9]{24})\/result$/.exec(path);
+        if (!m || !ACTION_ID_RE.test(m[1])) { status = 404; return json(res, status, { error: 'not_found' }, id); }
+        const body = (await readBody(req, 32_768)) || {};
+        note.purpose = 'action';
+        // Taken before the result is accepted, so a busy server can be retried without losing the turn.
+        const slot = limiter.acquire(identity);
+        if (!slot.ok) { status = slot.status; note.error = slot.code; return json(res, status, { error: slot.code }, id); }
+        try {
+        const out = actions.complete(m[1], site.id, body);
+        if (out.error) { status = out.error === 'not_found' ? 404 : out.duplicate ? 409 : 400; note.error = out.error; return json(res, status, { error: out.error }, id); }
+        const { it, turn } = out;
+        Object.assign(note, { channel: it.channel, assistant: it.assistant, visitor: it.visitor });
+        if (!turn) { status = 200; return json(res, status, { ok: true, reply: '' }, id); }
+        const { messages, context, meta } = turn;
+        const ckey = it.conversation;
+        if (meta.sessionId != null) note.sessionId = meta.sessionId;
+        if (meta.conversationKey) note.conversationKey = meta.conversationKey;
+        const active = config.sites.find((x) => x.id === it.assistant && !x.disabled) || site;
+        Object.assign(note, describeModel(active, config));
+        const acts = { offer: cleanOffer(turn.offer), done: [...(turn.done || []), it], earlier: [] };
+        acts.earlier = actions.earlier(ckey, acts.done.map((d) => d.id).filter(Boolean));
+        note.transcript = [...messages.map(({ role, content }) => ({ role, content })), ...acts.done.map(actionLine)];
+          let reply;
+          try { reply = await converse(() => runChat({ site: active, messages, context: { ...context, actions: acts }, config, fetchFn, limiter: leadLimiter }), acts, ckey); }
+          catch (error) { stats.fail(site.id, error.code || error.message); throw error; }
+          stats.ok(site.id);
+          Object.assign(note, { provider: reply.provider, model: reply.model, fallback: reply.fallback });
+          status = 200;
+          return json(res, status, finishTurn({ site, body: { siteUuid: turn.siteUuid }, meta, ckey, reply: { ...reply, assistant: active.id, sessionStart: turn.sessionStart }, note, context, messages, acts, hop: turn.hop + 1, requestId: id }), id);
+        } finally { slot.release(); }
       }
       // Inactivity follow-ups for the caller's own conversations (see src/followups.js for the flow).
       if (req.method === 'POST' && path.startsWith('/v1/followups/')) {
@@ -339,48 +474,49 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
             // Pre-AI filter: customer messages only (website chat + SMS). A filtered message never reaches routing or
             // the AI: no lead, no handoff; the caller gets an empty (or fixed) reply plus `filtered`. The message and
             // the decision stay in Activity and the GitHub transcript.
-            if (ajcore) {
+            const customer = ajcore && !INTERNAL_PURPOSES.has(note.purpose);
+            if (ajcore && !customer) { note.internal = true; context.conversationKey = ''; }
+            if (customer) {
               const meta = filterMeta(site, body);
-              followups.customerActivity(followupKey(meta, body));   // the customer replied: no follow-up now
+              const ckey = followupKey(meta, body);
+              followups.customerActivity(ckey);   // the customer replied: no follow-up now
               const decision = filter.check({ text: body.message, sender: context.visitor, meta });
               if (decision.action !== 'pass') {
                 stats.ok(site.id);
                 status = 200;
                 note.filtered = `${decision.action}:${decision.kind}`;
+                if (decision.action === 'filter') states.set(ckey, filter.statusOf(SpamFilter.key(meta)) === 'suspended' ? 'suspended' : 'spam', { channel: meta.channel, label: note.visitor, reason: decision.reason });
                 if (Array.isArray(note.transcript)) {
                   note.transcript.push({ role: 'tool', name: 'filter', content: `${decision.action === 'clarify' ? 'Clarification sent (no AI)' : 'Filtered before AI'} · ${decision.kind}: ${decision.reason}` });
                   if (decision.text) note.transcript.push({ role: 'assistant', content: decision.text });
                 }
-                return json(res, status, { requestId: id, site: site.id, sessionId: ajcore.sessionId, reply: decision.text || '', senderName: 'AJMCP AI', filtered: { action: decision.action, kind: decision.kind, reason: decision.reason } }, id);
+                return json(res, status, { requestId: id, site: site.id, sessionId: ajcore.sessionId, reply: decision.text || '', senderName: 'AJMCP AI', filtered: { action: decision.action, kind: decision.kind, reason: decision.reason }, ...(states.get(ckey) ? { state: states.get(ckey) } : {}) }, id);
               }
-              context.abuseSignal = true;   // the assistant may flag abuse with <abuse>…</abuse> (see chat.js)
+              context.abuseSignal = true;   // a customer turn: the assistant may flag spam or abuse (see chat.js)
+              context.trustedSender = filter.isTrusted(SpamFilter.key(meta));
+              const acts = { offer: cleanOffer(body.actions), done: [], earlier: actions.earlier(ckey) };
+              if (acts.offer || acts.earlier.length) context.actions = acts;
+              // Earlier actions stay visible in the transcript of every later turn.
+              if (acts.earlier.length && Array.isArray(note.transcript)) note.transcript.splice(-1, 0, ...acts.earlier.map(actionLine));
+              states.set(ckey, 'ai_active', { channel: meta.channel, label: note.visitor });
+              if (context.conversationKey) note.conversationKey = context.conversationKey;   // lets the admin End / Delete this session
+              const run = () => (context.conversationKey
+                ? routeChat({ entry: site, convs, key: context.conversationKey, messages, context, config, fetchFn, limiter: leadLimiter, log: (m) => console.info(`[routing] ${site.id} ${m}`) })
+                : runChat({ site, messages, context, config, fetchFn, limiter: leadLimiter }));
+              reply = await converse(run, acts, ckey);
+              stats.ok(site.id);
+              status = 200;
+              note.assistant = reply.assistant || site.id; note.routedFrom = reply.routed && reply.routed.from; note.provider = reply.provider; note.model = reply.model; note.fallback = reply.fallback;
+              if (reply.sessionStart) note.sessionStart = reply.sessionStart;
+              return json(res, status, finishTurn({ site, body, meta, ckey, reply, note, context, messages, acts, hop: 1, requestId: id }), id);
             }
-            if (context.conversationKey) note.conversationKey = context.conversationKey;   // lets the admin End / Delete this session
-            reply = context.conversationKey
-              ? await routeChat({ entry: site, convs, key: context.conversationKey, messages, context, config, fetchFn, limiter: leadLimiter, log: (m) => console.info(`[routing] ${site.id} ${m}`) })
-              : await runChat({ site, messages, context, config, fetchFn, limiter: leadLimiter });
+            reply = await runChat({ site, messages, context, config, fetchFn, limiter: leadLimiter });
           }
           catch (error) { stats.fail(site.id, error.code || error.message); throw error; }
           stats.ok(site.id);
           status = 200;
-          note.assistant = reply.assistant || site.id; note.routedFrom = reply.routed && reply.routed.from; note.provider = reply.provider; note.model = reply.model; note.fallback = reply.fallback;
-          if (reply.sessionStart) note.sessionStart = reply.sessionStart;
-          // An assistant's abuse flag goes to the filter, which decides whether to suspend further messages.
-          if (ajcore && reply.abuse) {
-            const decision = filter.check({ text: body.message, sender: (body.visitor && typeof body.visitor === 'object') ? body.visitor : {}, meta: filterMeta(site, body), aiAbuse: true });
-            note.filtered = decision.action === 'filter' ? `suspended:${decision.kind}` : 'ai_flagged';
-          }
+          note.assistant = site.id; note.provider = reply.provider; note.model = reply.model; note.fallback = reply.fallback;
           if (Array.isArray(note.transcript)) note.transcript.push({ role: 'assistant', content: reply.text });
-          // Inactivity follow-up: an answered turn (a lead or a handoff right after a follow-up counts as its outcome); a plain
-          // AI answer schedules one. A handoff (waiting for a person), an abuse flag or an empty reply never does.
-          if (ajcore) {
-            const meta = filterMeta(site, body);
-            const fkey = followupKey(meta, body);
-            followups.outcome(fkey, { lead: Boolean(reply.lead), handoff: reply.handoff !== undefined });
-            if (reply.text && reply.handoff === undefined && !reply.abuse) {
-              followups.schedule({ site: site.id, assistant: reply.assistant || site.id, channel: meta.channel, sessionId: meta.sessionId, conversationKey: meta.conversationKey, siteUuid: followupSiteUuid(body), sessionStart: reply.sessionStart || null, visitor: note.visitor || meta.label });
-            }
-          }
           return json(res, status, {
             requestId: id, site: site.id,
             ...(ajcore ? { sessionId: ajcore.sessionId, reply: reply.text, senderName: 'AJMCP AI' } : { reply: reply.text }),
@@ -397,6 +533,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
         if (!site) { status = 403; return json(res, status, { error: 'site_token_required' }, id); }
         const body = await readBody(req, config.maxAssistantChars + 40000);
         Object.assign(note, describeModel(site, config));
+        note.purpose = requestPurpose(req, body);
         const slot = limiter.acquire(identity);
         if (!slot.ok) { status = slot.status; return json(res, status, { error: slot.code }, id); }
         try {
@@ -440,6 +577,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
     } finally {
       if (live) activity.end(live);
       // Transcripts stay in the in-memory admin audit only; ordinary container logs contain metadata, never text or credentials.
+      if (Array.isArray(note.transcript)) note.transcript = maskSensitive(note.transcript);   // no SSN or card number is kept
       const entry = { t: new Date().toISOString(), requestId: id, method: req.method, route: logRoute, status: res.statusCode || status, ms: Date.now() - start, ...note };
       console.info(JSON.stringify({ t: entry.t, requestId: id, method: req.method, route: logRoute, status: entry.status, durationMs: entry.ms,
         site: note.site, channel: note.channel, sessionId: note.sessionId, provider: note.provider, model: note.model, fallback: note.fallback, error: note.error }));
@@ -450,7 +588,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
       const quietCheck = (path === '/v1/filter/check' || path === '/v1/followups/due') && entry.status < 400;
       if ((path.startsWith('/v1/') || path === '/mcp' || isAssistantMcp || path === '/github/webhook') && !quietCheck) activity.add(entry);
       // Optional (GitHub sync › "Also save chat transcripts"): one file per conversation, batched commits.
-      if (Array.isArray(entry.transcript) && entry.transcript.length) github.queueChat(entry);
+      if (Array.isArray(entry.transcript) && entry.transcript.length && !entry.internal) github.queueChat(entry);
     }
   });
 }

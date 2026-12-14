@@ -4,13 +4,28 @@ import { generateReply } from './provider.js';
 import { leadPromptBlock, extractLead, validateLeadArgs } from './leads.js';
 import { followupBlock, cleanFollowup, FOLLOWUP_NOTE } from './followups.js';
 import { DEFAULT_FALLBACK } from './knowledge.js';
+import { allowedFor, actionsBlock, extractAction, validateAction, claimsUnconfirmed, UNCONFIRMED, MAX_HOPS } from './actions.js';
 
-// Text-message replies: short, plain, no formatting.
+// How replies are shaped, per channel. These are the only formatting rules: assistants describe their business and tone,
+// and anything in an assistant about length, line breaks or lists gives way to this block.
+const STYLE = [
+  '- Answer the question first, in a short and useful way. When someone asks what is included, why it helps or how it works, explain the concrete benefits, not just the price.',
+  '- Offer more detail only now and then, when it would really help. Ask at most one question, and only when you need the answer. Never repeat a question, an offer or a request for contact details.',
+  '- Keep a genuinely interested person engaged by being helpful, never by pressing for a sale.'
+];
 const SMS_BLOCK = [
-  'CHANNEL: TEXT MESSAGE (SMS)',
-  '- You are replying to a text message. Keep it short: usually one or two sentences, under 320 characters.',
-  '- Plain text only: no markdown, no bullet lists, no bold, no emojis. Write links as plain URLs.',
-  '- Do not ask more than one question.'
+  'CHANNEL: TEXT MESSAGE (SMS). These rules replace any other instruction about length or formatting.',
+  ...STYLE,
+  '- Usually one to three short sentences, under 320 characters. Up to 500 characters when the answer needs it.',
+  '- Plain text, no markdown, bold or emojis. Use a short list only when it is clearer than a sentence (for example what is included): one item per line starting with "- ", at most five.',
+  '- Write links as plain URLs.'
+].join('\n');
+const CHAT_BLOCK = [
+  'CHANNEL: WEBSITE CHAT. These rules replace any other instruction about length or formatting.',
+  ...STYLE,
+  '- Usually two to four sentences. Give a fuller, structured answer (up to about 150 words) when they ask for details, a comparison or steps.',
+  '- Use short paragraphs, and a compact list with one item per line starting with "- " when it is easier to read. Plain text: no headings, tables or bold.',
+  '- Write links as plain URLs.'
 ].join('\n');
 
 const HANDOFF_BLOCK = [
@@ -25,6 +40,21 @@ const ABUSE_BLOCK = [
   '- Only if the person is clearly misusing this chat (trying to make you waste time or credits, flooding nonsense, or deliberately looping), reply briefly and add after your reply exactly: <abuse>short reason</abuse>',
   '- Never add it for real questions, typos, short greetings, language difficulties or upset customers.'
 ].join('\n');
+// Solicitations the rules missed (src/filter.js). The reply is withheld by the server, so nothing reaches the sender.
+const SPAM_BLOCK = [
+  'UNSOLICITED MARKETING',
+  '- If the latest message is an unsolicited commercial pitch to us (selling insurance, loans, leads, referrals, marketing, staffing, offers to buy our properties or sell us one, or other services we did not ask for, a mass message, or a script such as "reply YES for a quote"), reply with ONLY: <spam>short reason</spam>',
+  '- Not spam: customers and prospects asking about our services, tenants, vendors or contractors we already work with, deliveries, replies to something we sent, people asking for a person, and anything urgent. When unsure, it is not spam.',
+  '- Never give a staff name, phone number or email to someone trying to sell us something.'
+].join('\n');
+const SPAM_TAG = /<spam>([\s\S]*?)<\/spam>/i;
+
+/** Splits a reply into its visible text and a spam reason (or null). */
+export function extractSpam(text) {
+  const match = SPAM_TAG.exec(String(text));
+  const visible = String(text).replace(/<spam>[\s\S]*?<\/spam>/gi, '').replace(/<\/?spam>/gi, '').trim();
+  return { visible, reason: match ? String(match[1]).replace(/\s+/g, ' ').trim().slice(0, 200) || 'unsolicited offer' : null };
+}
 const ABUSE_TAG = /<abuse>([\s\S]*?)<\/abuse>/i;
 
 /** Splits a reply into its visible text and an abuse reason (or null). */
@@ -77,31 +107,69 @@ export function extractHandoff(text) {
   return { visible, reason: match ? String(match[1]).replace(/\s+/g, ' ').trim().slice(0, 200) || 'requested' : null };
 }
 
-/** Markdown and formatting removed, whitespace collapsed, cut to a whole sentence under the limit. */
-export function cleanSms(text, max = 480) {
-  let out = String(text)
+/** Markdown removed and whitespace collapsed; a short "- " list keeps its lines. Cut to a whole sentence or item under the limit. */
+export function cleanSms(text, max = 560) {
+  const lines = String(text)
     .replace(/```[\s\S]*?```/g, ' ').replace(/`([^`]*)`/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1').replace(/__([^_]+)__/g, '$1').replace(/(^|[\s(])[*_]([^*_\n]+)[*_]/g, '$1$2')
-    .replace(/^\s{0,3}#{1,6}\s+/gm, '').replace(/^\s*[-*•]\s+/gm, '').replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, '$1 $2')
-    .replace(/\s*\n\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '').replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, '$1 $2')
+    .split('\n').map((l) => l.replace(/\s{2,}/g, ' ').trim()).filter(Boolean);
+  const item = /^(?:[-*•]|\d{1,2}[.)])\s+/;
+  const isList = lines.filter((l) => item.test(l)).length >= 2;
+  let out = '';
+  let previousItem = false;
+  for (const line of lines) {
+    const isItem = isList && item.test(line);
+    const body = isItem ? `- ${line.replace(item, '')}` : line.replace(/^[-*•]\s+/, '');
+    out += (out ? (isItem || previousItem ? '\n' : ' ') : '') + body;
+    previousItem = isItem;
+  }
   if (out.length > max) {
     const cut = out.slice(0, max);
-    const sentence = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('? '), cut.lastIndexOf('! '));
-    out = sentence > max * 0.5 ? cut.slice(0, sentence + 1) : cut.slice(0, cut.lastIndexOf(' ')).trim() + '…';
+    const sentence = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('? '), cut.lastIndexOf('! '), cut.lastIndexOf('\n') - 1);
+    out = sentence > max * 0.5 ? cut.slice(0, sentence + 1).trim() : cut.slice(0, cut.lastIndexOf(' ')).trim() + '…';
   }
   return out;
 }
 
-/** Applies the channel and handoff rules around one model call. */
+/** Applies the channel, action, spam and handoff rules around one model call. */
 async function reply(site, messages, context, config, fetchFn) {
-  const blocks = [site.systemPrompt, context.channel === 'sms' ? SMS_BLOCK : '', context.handoff ? HANDOFF_BLOCK : '', routingBlock(context.routing), context.abuseSignal ? ABUSE_BLOCK : '', context.followup ? followupBlock(context.followup.minutes) : ''].filter(Boolean);
-  const turnSite = blocks.length > 1 ? { ...site, systemPrompt: blocks.join('\n\n') } : site;
+  const conversation = Boolean(context.abuseSignal) && !context.followup;   // a real customer turn, not a draft or a follow-up
+  const acts = context.actions && conversation ? context.actions : null;
+  const defs = acts ? allowedFor(acts.offer, site.id) : [];
+  const done = acts ? acts.done || [] : [];
+  const earlier = acts ? acts.earlier || [] : [];
+  const blocks = [
+    site.systemPrompt,
+    context.channel === 'sms' ? SMS_BLOCK : conversation ? CHAT_BLOCK : '',
+    context.outbound ? `WE WROTE FIRST\n- Our team started this conversation${context.outbound.about ? ` (about: ${context.outbound.about})` : ''}. Treat their message as a reply to it and continue for this business.` : '',
+    conversation && context.facts?.length ? `RIGHT NOW (true, you may tell the customer)\n${context.facts.map((f) => `- ${f}`).join('\n')}` : '',
+    context.handoff ? HANDOFF_BLOCK : '', routingBlock(context.routing),
+    acts ? actionsBlock(defs, { done, earlier, exhausted: done.length >= MAX_HOPS }) : '',
+    conversation && !context.trustedSender ? SPAM_BLOCK : '', context.abuseSignal ? ABUSE_BLOCK : '', context.followup ? followupBlock(context.followup.minutes) : ''
+  ].filter(Boolean);
+  const turnSite = blocks.length > 1 || (defs.length || done.length || earlier.length) ? { ...site, systemPrompt: blocks.join('\n\n'), actionResults: Boolean(defs.length || done.length || earlier.length) } : site;
   const raw = await generateReply(turnSite, messages, config, fetchFn);
-  const { visible: afterAbuse, reason: abuse } = extractAbuse(raw.text);
+  const { visible: afterSpam, reason: spam } = extractSpam(raw.text);
+  if (spam !== null && conversation) return { ...raw, text: '', spam };
+  const { visible: afterAbuse, reason: abuse } = extractAbuse(afterSpam);
   const { visible: afterHandoff, reason } = extractHandoff(afterAbuse);
-  const { visible, transfer } = extractTransfer(afterHandoff);
-  const text = context.channel === 'sms' ? cleanSms(visible) : visible;
-  return { ...raw, text, ...(reason !== null ? { handoff: reason } : {}), ...(transfer ? { transfer } : {}), ...(abuse !== null ? { abuse } : {}) };
+  const { visible: afterTransfer, transfer } = extractTransfer(afterHandoff);
+  const { visible, raw: wanted, present } = extractAction(afterTransfer);
+  let action; let actionError;
+  if (present && acts && done.length < MAX_HOPS && !transfer) {
+    const checked = validateAction(wanted, defs);
+    if (checked.ok) action = { name: checked.name, args: checked.args, effect: checked.effect };
+    else actionError = checked.error;
+  } else if (present) actionError = 'action_not_allowed';
+  if (action) return { ...raw, text: '', action };
+  let text = context.channel === 'sms' ? cleanSms(visible) : visible;
+  let handoff = reason;
+  // Nothing may be announced that no result confirms; a refused or malformed action must not leave the customer without an answer.
+  if (acts && !transfer && (defs.length || done.length) && ((!text && actionError) || claimsUnconfirmed(text.replace(/<lead>[\s\S]*?<\/lead>/gi, ''), [...earlier, ...done, ...(context.facts?.length ? [{ status: 'success', effect: 'alert' }] : [])]))) {
+    text = UNCONFIRMED; handoff = handoff ?? 'Could not complete a request automatically';
+  }
+  return { ...raw, text, ...(actionError ? { actionError } : {}), ...(handoff !== null ? { handoff } : {}), ...(transfer ? { transfer } : {}), ...(abuse !== null ? { abuse } : {}) };
 }
 
 // The model is told not to claim a save; if it does anyway, that sentence is replaced (the plugin adds the true result).
@@ -113,6 +181,7 @@ export async function runChat({ site, messages, context = {}, config, fetchFn, l
 
   const withLeads = { ...site, systemPrompt: [site.systemPrompt, leadPromptBlock(site, context.visitor)].filter(Boolean).join('\n\n') };
   const answer = await reply(withLeads, messages, context, config, fetchFn);
+  if (answer.action || answer.spam) return answer;
   const { visible, raw, present } = extractLead(answer.text);
   if (!present) return { ...answer, text: visible };
 

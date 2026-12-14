@@ -85,7 +85,7 @@ export function loadConfig(env = process.env, read = readFileSync) {
     timeouts: {},
     allowedHosts: new Set((env.ALLOWED_HOSTS || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean)),
     allowedOrigins: new Set((env.ALLOWED_ORIGINS || '').split(',').map(x => x.trim()).filter(Boolean)),
-    maxRequestBytes: boundedInt(env.MAX_REQUEST_BYTES, 32768, 1024, 1_048_576),
+    maxRequestBytes: boundedInt(env.MAX_REQUEST_BYTES, 65536, 1024, 1_048_576),
     maxMessages: boundedInt(env.MAX_MESSAGES, 20, 1, 100),
     maxMessageChars: boundedInt(env.MAX_MESSAGE_CHARS, 6000, 50, 50000),
     maxConcurrent: boundedInt(env.MAX_CONCURRENT, 6, 1, 100),

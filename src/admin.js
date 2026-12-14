@@ -108,7 +108,7 @@ function readCookie(req, name) {
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export function createAdmin({ config, store, stats, activity, convs = null, filter = null, followups = null, fetchFn = fetch, readBody, github = null }) {
+export function createAdmin({ config, store, stats, activity, convs = null, filter = null, followups = null, actions = null, states = null, fetchFn = fetch, readBody, github = null }) {
   const freebuff = new FreebuffTerminal(config);
   const nvidia = createNvidia({ config, fetchFn });
   nvidiaUsage.open(config.dataDir);
@@ -356,7 +356,7 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
     // Pre-AI spam / abuse filter (src/filter.js): inbox, settings, staff restore / mark as spam, statistics.
     if (path.startsWith('/admin/api/spam')) {
       if (!filter) throw new AdminError('spam_filter_unavailable', 503);
-      const view = () => ({ settings: filter.settings, inbox: filter.inbox(), stats: filter.stats });
+      const view = () => ({ settings: filter.settings, inbox: filter.inbox(), stats: filter.statsView(), learned: filter.learnedView() });
       if (method === 'GET' && path === '/admin/api/spam') return send(res, 200, view());
       const body = method === 'GET' ? {} : ((await readBody(req, 64_000)) || {});
       if (method === 'PUT' && path === '/admin/api/spam/settings') { filter.updateSettings(body); return send(res, 200, view()); }
@@ -364,12 +364,17 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
         const key = String(body.key || '');
         if (!['restore', 'spam'].includes(body.status) || !key) throw new AdminError('invalid_spam_action', 400);
         if (!filter.setStatus(key, body.status)) throw new AdminError('conversation_not_found', 404);
+        if (states) states.setByFilterKey(key, body.status === 'spam' ? 'spam' : 'ai_active', { by: 'staff', reason: body.status === 'spam' ? 'Marked as spam' : 'Restored' });
+        if (body.status === 'spam' && followups) followups.cancelConversation(key, 'spam_filter');
         return send(res, 200, view());
       }
       if (method === 'POST' && path === '/admin/api/spam/delete') { filter.remove(String(body.key || '')); return send(res, 200, view()); }
+      if (method === 'POST' && path === '/admin/api/spam/learned/forget') { filter.forgetLearned(String(body.id || '')); return send(res, 200, view()); }
       if (method === 'POST' && path === '/admin/api/spam/stats/reset') { filter.resetStats(); return send(res, 200, view()); }
       throw new AdminError('not_found', 404);
     }
+    // Business actions the assistants requested (run by AJOps) and the current state of every conversation.
+    if (method === 'GET' && path === '/admin/api/actions') return send(res, 200, { actions: actions ? actions.view() : { counts: {}, items: [] }, states: states ? states.view() : { counts: {}, items: [] } });
     // Inactivity follow-ups (src/followups.js): settings (global, per channel, per assistant, quiet hours), pending and
     // finished items, manual cancel, statistics.
     if (path.startsWith('/admin/api/followups')) {

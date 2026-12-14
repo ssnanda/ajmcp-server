@@ -23,7 +23,27 @@ export class ConversationStore {
     this.file = dataDir ? join(dataDir, 'conversations.json') : '';
     this.now = now;
     this.map = new Map();
+    this.assigned = new Map();   // conversations our team started: { assistant, about, until }
     this.timer = null;
+  }
+
+  /**
+   * Our team wrote first (e.g. the automatic text to a new lead): the customer's answer belongs to that business, not to
+   * the front desk. Holds for `days`, across the 2 h session reset. Returns false for a bad assistant id.
+   */
+  assign(entryId, key, { assistant, about = '', days = 14 }) {
+    if (!assistant) return false;
+    this.assigned.set(ConversationStore.id(entryId, key), { assistant, about: String(about).replace(/\s+/g, ' ').trim().slice(0, 300), until: this.now() + days * 24 * 3600_000 });
+    this.map.delete(ConversationStore.id(entryId, key));   // the next message starts with the right business
+    this.schedule();
+    return true;
+  }
+
+  assignedTo(entryId, key) {
+    const id = ConversationStore.id(entryId, key);
+    const a = this.assigned.get(id);
+    if (a && this.now() > a.until) { this.assigned.delete(id); return null; }
+    return a || null;
   }
 
   load() {
@@ -31,6 +51,7 @@ export class ConversationStore {
     try {
       const data = JSON.parse(readFileSync(this.file, 'utf8'));
       for (const [k, v] of Object.entries(data.conversations || {})) this.map.set(k, v);
+      for (const [k, v] of Object.entries(data.assigned || {})) this.assigned.set(k, v);
     } catch (error) { if (error.code !== 'ENOENT') console.error('conversations.json unreadable, starting empty'); }
   }
 
@@ -87,7 +108,7 @@ export class ConversationStore {
     try {
       mkdirSync(join(this.file, '..'), { recursive: true });
       const tmp = `${this.file}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ conversations: Object.fromEntries(this.map) }) + '\n', { mode: 0o600 });
+      writeFileSync(tmp, JSON.stringify({ conversations: Object.fromEntries(this.map), assigned: Object.fromEntries(this.assigned) }) + '\n', { mode: 0o600 });
       renameSync(tmp, this.file);
     } catch (error) { console.error('could not save conversations.json', error.code || error.message); }
   }
@@ -108,7 +129,9 @@ export async function routeChat({ entry, convs, key, messages, context, config, 
   const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
   const now = convs.now();
   const previous = convs.get(entry.id, key);   // null after 2 h quiet or a Delete: a new session
-  let state = previous ? { ...previous, transfers: [...(previous.transfers || [])] } : { active: entry.id, hops: 0, transfers: [], sessionStart: now, fresh: true };
+  const assigned = convs.assignedTo(entry.id, key);
+  const home = assigned && usable(config, assigned.assistant) ? assigned.assistant : entry.id;
+  let state = previous ? { ...previous, transfers: [...(previous.transfers || [])] } : { active: home, hops: 0, transfers: [], sessionStart: now, fresh: true };
   if (RESET_RE.test(lastUser)) { state = { active: entry.id, hops: 0, transfers: [], sessionStart: now, fresh: true }; log('reset_to_front_desk'); }
 
   // Only this session's messages are context. History items stamped with `at` (ISO, sent by AJOps) count when they are
@@ -127,7 +150,7 @@ export async function routeChat({ entry, convs, key, messages, context, config, 
   let active = usable(config, state.active);
   if (!active) { active = entry; state.active = entry.id; log('active_unavailable_reset'); }
 
-  const ask = (site, arrivedFrom) => runChat({ site, messages, context: { ...context, routing: routingFor(config, site, arrivedFrom) }, config, fetchFn, limiter });
+  const ask = (site, arrivedFrom) => runChat({ site, messages, context: { ...context, routing: routingFor(config, site, arrivedFrom), ...(assigned && site.id === assigned.assistant ? { outbound: { about: assigned.about } } : {}) }, config, fetchFn, limiter });
   let result = await ask(active, null);
   const modelFailures = [...(result.modelFailures || [])];
   let routed;

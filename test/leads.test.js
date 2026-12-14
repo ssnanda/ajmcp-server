@@ -139,7 +139,7 @@ test('limits: at most 5 leads per conversation per hour', async (t) => {
   const f = await fixture(withLead('Thanks.'));
   t.after(() => f.server.close());
   const out = [];
-  for (let i = 0; i < 7; i++) { const { data } = await f.chat('Yes.'); out.push(data.lead ? 'lead' : data.leadError); }
+  for (let i = 0; i < 7; i++) { const { data } = await f.chat(`Yes, question ${i}.`); out.push(data.lead ? 'lead' : data.leadError); }
   assert.deepEqual(out, ['lead', 'lead', 'lead', 'lead', 'lead', 'rate_limited', 'rate_limited']);
   assert.equal(new LeadLimiter({ perConversation: 1 }).limited('s', 'c'), false);
 });
@@ -178,8 +178,9 @@ test('site API: the plugin reads and edits its own AI behavior and knowledge wit
 // ── Text messages (AJPhone) and human handoff ────────────────────────────────
 import { cleanSms, extractHandoff } from '../src/chat.js';
 
-test('cleanSms: formatting removed, one tidy line, cut to a whole sentence', () => {
-  assert.equal(cleanSms('**Registered Agent** is $98/year.\n\n- Fast\n- Reliable\nSee [our page](https://ncllcagents.com/service/).'), 'Registered Agent is $98/year. Fast Reliable See our page https://ncllcagents.com/service/.');
+test('cleanSms: formatting removed, a real list keeps its lines, cut to a whole sentence', () => {
+  assert.equal(cleanSms('**Registered Agent** is $98/year.\n\n- Fast\n- Reliable\nSee [our page](https://ncllcagents.com/service/).'), 'Registered Agent is $98/year.\n- Fast\n- Reliable\nSee our page https://ncllcagents.com/service/.');
+  assert.equal(cleanSms('One thing.\n\n- only item\nDone.'), 'One thing. only item Done.');
   const long = 'This is a sentence. '.repeat(60);
   const out = cleanSms(long, 100);
   assert.ok(out.length <= 100 && out.endsWith('.'), 'cut at a sentence end');

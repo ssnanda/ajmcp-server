@@ -27,17 +27,55 @@ or any AI call, with deterministic rules only. Spam needs at least two distinct 
 Emergencies, bare STOP/HELP words, requests for a person and allowlisted senders always pass.
 
 - Filtered or clarified replies carry `"filtered": { "action": "clarify" | "filter", "kind", "reason" }`. `reply` is the
-  fixed clarification text, the optional rejection text, or `""`. No AI call was made, so there is no lead and no handoff.
-  The caller must not alert staff or create a lead for `action: "filter"`.
+  fixed clarification text, or `""` for spam: nothing is ever sent to a filtered sender. There is no lead and no handoff.
+  The caller must not reply, alert staff or create a lead for `action: "filter"`.
+- Spam the rules miss: the assistant answers `<spam>reason</spam>` instead of a reply. The caller gets the same empty
+  response with `kind: "ai_spam"`, and later messages are stopped before the AI. Staff-restored and allowlisted senders,
+  emergencies and compliance words are never suppressed this way: they become a handoff.
+- Learning (`src/filter-learning.js`): a message staff mark as spam becomes an example. Near-identical messages are then
+  blocked; similar ones count as one signal. Restoring removes the example and protects similar messages.
 - An assistant may add `<abuse>reason</abuse>` to a reply (stripped before it is returned). AJMCP suspends the
   conversation on a repeat flag, or when a rule agrees.
 - `POST /v1/filter/check` (site token): body like `/v1/ajcore/reply` (`message`, `channel`, `sessionId`,
   `conversationKey`, `visitor`). Returns a read-only verdict `{ action, kind, reason }`: no AI, nothing recorded. AJOps
   uses it to skip the staff alert for spam chats.
-- `POST /v1/filter/status` (site token): `{ status: "restore" | "spam", channel, sessionId, conversationKey }` for one of
-  the site's own conversations ("Not spam" / mark as spam).
+- `POST /v1/filter/status` (site token): `{ status: "restore" | "spam", channel, sessionId, conversationKey, siteUuid, message? }`
+  for one of the site's own conversations. `message` = the text staff judged (used for learning).
 - Admin: `GET /admin/api/spam`, `PUT /admin/api/spam/settings`, `POST /admin/api/spam/status|delete|stats/reset`
   (Settings › Spam filter). State lives in `DATA_DIR/filter.json`.
+
+## Business actions (site token)
+
+AJMCP decides, the caller (AJOps) executes, AJMCP answers. AJMCP holds no integration credentials and knows no business
+system; the caller sends its registry with each message. Code: `src/actions.js`; history in `DATA_DIR/actions.json` (30 days).
+
+- Request: `/v1/ajcore/reply` takes `actions: { catalog: [{ name, description, parameters, effect: "read" | "write" }],
+  allow: { "<assistant id>": ["name"] } }`. `parameters` is a JSON schema; only listed properties are passed on.
+- Response when the assistant wants one: `reply: ""`, `action: { id, name, args }`, `assistant`, `state: "awaiting_action"`.
+- `POST /v1/actions/<id>/result` `{ status: "success" | "failed" | "pending" | "verification_required", message, data }`
+  continues the same turn. The response has the shape of `/v1/ajcore/reply`: the answer, or the next `action` (at most 6
+  per customer message). A result is accepted once (then 409), only from the site token that got the action, within 10 min.
+- `facts: ["…"]` (max 3) on `/v1/ajcore/reply`: things the caller already did, e.g. alerting its team to an emergency. The
+  assistant may tell the customer.
+- The caller must check permission again before it runs anything, and treat `args` as untrusted.
+- A write with the same arguments is not requested again within 24 h of succeeding; its earlier result is reused. A reply
+  that claims something was done without a successful result is replaced and becomes a handoff.
+
+## Conversation state and assignment (site token)
+
+`ai_active`, `awaiting_customer`, `awaiting_action`, `human_requested`, `human_active`, `spam`, `suspended`, `resolved`,
+`closed`. Replies carry `state`. Follow-ups are only sent in `ai_active` / `awaiting_customer`. Code: `src/lifecycle.js`.
+
+- `POST /v1/conversations/state` `{ channel, sessionId, conversationKey, siteUuid, state, by: "staff" | "system", reason }`
+  with `ai_active`, `human_requested`, `human_active`, `resolved` or `closed`. Spam goes through `/v1/filter/status`.
+- `POST /v1/conversations/assign` `{ conversationKey, assistant, about }`: a text conversation our team started belongs to
+  this assistant, so the customer's answer goes straight to it (14 days). It must be the site itself or a transfer target.
+
+## Back-office work
+
+Requests with header `X-AJMCP-Purpose: bookkeeping | lead-outreach | lead-draft | internal` (or `purpose` in the body) are not
+customer conversations: no filter, follow-up, actions or chat transcript. `/v1/assistant` with `task: true` uses a neutral
+role instead of the assistant's persona.
 
 ## Inactivity follow-ups (site token)
 
@@ -171,7 +209,8 @@ tag on the branch head with a note.
 
 ## Limits and security
 
-- Max JSON request: 32 KB by default.
+- Max JSON request: 64 KB by default.
+- Social security and card numbers are masked in stored transcripts and action history.
 - Max 20 messages, 6000 characters each by default.
 - In-memory rate limit per identity and global concurrency cap; **not distributed across replicas**.
 - No raw errors, prompts, API keys or messages are written to normal request logs.

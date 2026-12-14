@@ -19,10 +19,13 @@
 import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { FOLLOWUP_STATES } from './lifecycle.js';
 
 export const ID_RE = /^[a-f0-9]{16}$/;
 const ASSISTANT_RE = /^[a-z0-9][a-z0-9-_]{1,63}$/;
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+// Conversation states (src/lifecycle.js) in which nobody is waiting for the customer to answer the assistant.
+const STATE_REASONS = { awaiting_action: 'awaiting_action', human_requested: 'human_queue', human_active: 'staff_claimed', spam: 'spam_filter', suspended: 'spam_filter', resolved: 'concluded', closed: 'session_closed' };
 const RETAIN_MS = 7 * 24 * 3600_000;
 const MAX_ITEMS = 5000;
 const LATE_MS = 15 * 60_000;           // a due item not picked up within 15 min (caller down) is dropped, never sent late
@@ -130,7 +133,7 @@ export function cleanHistory(raw, { since = 0 } = {}) {
     .map((m) => ({ role: m.role, content: m.content.trim().slice(0, 1500) }));
 }
 
-const emptyStats = (now) => ({ since: new Date(now).toISOString(), scheduled: 0, aiCalls: 0, inputTokens: 0, outputTokens: 0, sent: 0, responded: 0, leads: 0, handoffs: 0, skipped: {}, cancelled: {} });
+const emptyStats = (now) => ({ since: new Date(now).toISOString(), byAssistant: {}, scheduled: 0, aiCalls: 0, inputTokens: 0, outputTokens: 0, sent: 0, responded: 0, leads: 0, handoffs: 0, skipped: {}, cancelled: {} });
 const bump = (bag, key) => { bag[key] = (bag[key] || 0) + 1; };
 
 export class FollowupStore {
@@ -159,13 +162,21 @@ export class FollowupStore {
   /** The spam filter's id for the same conversation (it has no website part). */
   static filterKey({ site, channel, conversationKey, sessionId }) { return `${site}|${channel || 'chat'}|${conversationKey || sessionId || ''}`; }
 
+  /** Effectiveness per assistant (admin). */
+  perAssistant(id, what) { const a = ((this.stats.byAssistant ||= {})[id] ||= { sent: 0, responded: 0, leads: 0 }); a[what] += 1; }
+
+  /** The conversation moved on without the customer (person took over, closed, spam): drop anything not delivered. */
+  cancelConversation(key, reason) {
+    for (const it of this.items.values()) if ((it.key === key || it.filterKey === key) && ['pending', 'generating', 'ready'].includes(it.status)) this.setStatus(it, 'cancelled', reason);
+  }
+
   byKey(key) { return [...this.items.values()].filter((it) => it.key === key); }
 
   setStatus(it, status, reason = '') {
     it.status = status; it.reason = reason; it.updatedAt = this.now();
     if (status === 'skipped') bump(this.stats.skipped, reason || 'other');
     if (status === 'cancelled') bump(this.stats.cancelled, reason || 'other');
-    this.schedule();
+    this.persist();
   }
 
   /**
@@ -189,7 +200,7 @@ export class FollowupStore {
     }
     Object.assign(it, { assistant: who, sessionStart: sessionStart || null, visitor: String(visitor || '').slice(0, 120), minutes: rule.minutes, dueAt: now + rule.minutes * 60_000, status: 'pending', reason: '', updatedAt: now });
     this.prune();
-    this.schedule();
+    this.persist();
     return it;
   }
 
@@ -198,7 +209,7 @@ export class FollowupStore {
     const now = this.now();
     for (const it of this.byKey(key)) {
       if (['pending', 'generating', 'ready'].includes(it.status)) this.setStatus(it, 'cancelled', 'customer_replied');
-      else if (it.status === 'sent' && !it.responded) { it.responded = true; it.respondedAt = now; this.stats.responded += 1; this.schedule(); }
+      else if (it.status === 'sent' && !it.responded) { it.responded = true; it.respondedAt = now; this.stats.responded += 1; this.perAssistant(it.assistant, 'responded'); this.persist(); }
     }
   }
 
@@ -206,8 +217,8 @@ export class FollowupStore {
   outcome(key, { lead = false, handoff = false } = {}) {
     for (const it of this.byKey(key)) {
       if (it.status !== 'sent' || !it.responded || it.outcome) continue;
-      if (lead) { it.outcome = 'lead'; this.stats.leads += 1; } else if (handoff) { it.outcome = 'handoff'; this.stats.handoffs += 1; } else continue;
-      this.schedule();
+      if (lead) { it.outcome = 'lead'; this.stats.leads += 1; this.perAssistant(it.assistant, 'leads'); } else if (handoff) { it.outcome = 'handoff'; this.stats.handoffs += 1; } else continue;
+      this.persist();
     }
   }
 
@@ -239,6 +250,8 @@ export class FollowupStore {
     if (!effective(this.settings, it.assistant, it.channel).enabled) return 'disabled';
     if (now - it.dueAt > LATE_MS) return 'expired';
     if (inQuietHours(this.settings.quiet, now)) return 'quiet_hours';
+    const state = deps.stateOf ? deps.stateOf(it.key) : '';
+    if (state && !FOLLOWUP_STATES.includes(state)) return STATE_REASONS[state] || state;
     const fs = deps.filterStatus ? deps.filterStatus(it.filterKey || it.key) : 'ok';
     if (fs && fs !== 'ok') return 'spam_filter';
     if (it.channel === 'sms' && it.conversationKey && deps.sessionStartOf) {
@@ -300,7 +313,7 @@ export class FollowupStore {
     const why = String(reason || '').replace(/[^a-z0-9_]/gi, '').slice(0, 40);
     if (status === 'sent') {
       if (!['ready', 'cancelled'].includes(it.status) || !it.text) return { error: 'not_ready' };
-      it.sentAt = this.now(); this.stats.sent += 1;
+      it.sentAt = this.now(); this.stats.sent += 1; this.perAssistant(it.assistant, 'sent');
       this.setStatus(it, 'sent');
       return { it };
     }
@@ -316,8 +329,8 @@ export class FollowupStore {
     return true;
   }
 
-  updateSettings(input) { this.settings = cleanSettings({ ...this.settings, ...input }); this.schedule(); return this.settings; }
-  resetStats() { this.stats = emptyStats(this.now()); this.schedule(); }
+  updateSettings(input) { this.settings = cleanSettings({ ...this.settings, ...input }); this.persist(); return this.settings; }
+  resetStats() { this.stats = emptyStats(this.now()); this.persist(); }
 
   /** Admin view: settings, pending first, then the latest finished ones, and the statistics. Never the history. */
   view() {
@@ -330,7 +343,8 @@ export class FollowupStore {
     return { settings: this.settings, open, done, stats: { ...s, responseRate: s.sent ? Math.round((s.responded / s.sent) * 100) : null }, quietNow: inQuietHours(this.settings.quiet, this.now()) };
   }
 
-  schedule() {
+  /** Saves soon (debounced). Not named schedule(): a second method of that name once replaced the one above. */
+  persist() {
     if (!this.file || this.timer) return;
     this.timer = setTimeout(() => { this.timer = null; this.flush(); }, 500);
     this.timer.unref?.();
