@@ -15,7 +15,13 @@ The admin UI has a persistent **Settings → Roadmap** checklist. Checked state 
 - [x] 9. Admin visibility
 - [x] 10. Cross-app validation
 
-Code complete and checked locally only. Open: first live group text on Zoom, first live work order from a conversation.
+Code complete and deployed (Dec 14, 2026). Pending, to be tested later by someone on the team:
+
+- [ ] P1. Confirm the live assistants show the new versions (residential 0.0.6)
+- [ ] P2. Maintenance by text from a current tenant's phone: work order number comes back, steps show in Action history; close the test order in Rentec
+- [ ] P3. First group text, with a staff phone before any customer
+- [ ] P4. Rentals page link opens without a login
+- [ ] P5. Decide who gets the "new website chat" and "wants a person" texts
 
 ## FCC subscription OAuth review
 
