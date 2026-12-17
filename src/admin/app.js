@@ -567,8 +567,8 @@ function quickStatus() {
   const provider = (label, key, info) => button(label, null, Boolean(info && info.loggedIn), () => { vendor = key; go('providers'); }, info && info.loggedIn ? `${label} ready` : `${label} login needed`);
   return h('nav', { class: 'quickbar', 'aria-label': 'System status' },
     button('Assistants', `${active}/${state.sites.length}`, null, () => { sel.add = false; go('dashboard'); }),
-    button('Requests', total, null, () => { activity.pinned = true; activity.problems = false; railEl?.classList.add('pinned'); loadActivity(); }),
-    button('Errors', errors, errors === 0, () => { activity.pinned = true; activity.problems = true; railEl?.classList.add('pinned'); loadActivity(); }),
+    button('Requests', total, null, () => { activity.problems = false; setRailOpen(true); loadActivity(); }),
+    button('Errors', errors, errors === 0, () => { activity.problems = true; setRailOpen(true); loadActivity(); }),
     provider('Claude', 'anthropic', cli && cli.claude),
     provider('Codex', 'openai', cli && cli.codex),
     provider('Google', 'google', cli && cli.antigravity),
@@ -1070,8 +1070,8 @@ function ollamaPanel() {
 }
 
 /* ---------- Activity rail: did the request reach the server, and what happened ----------
-   Lives on the right of the dashboard. Compact (time / assistant / status / took) until hovered or pinned,
-   then it widens over the page and shows every column, filters and conversations. Auto-refresh repaints
+   Closed until the "Activity" button (bottom right) or the Requests / Errors counts are clicked; Esc or × closes it.
+   Open, it covers the right of the page with every column, filters and conversations. Auto-refresh repaints
    only the rail, so typing in an assistant panel is never interrupted. */
 const activity = { entries: [], since: null, problems: false, kind: '', auto: true, loaded: false, timer: null, error: '', pinned: false };
 let railEl = null;
@@ -1133,16 +1133,32 @@ const sessionButtons = (site, key) => [
 // "line|customer" digits (see AJOps phone-ai conversationKey) → the customer's number for display.
 const sessionPeer = (key) => { const p = String(key).split('|').pop(); return p && /^\d{10,15}$/.test(p) ? '+' + p : key; };
 
+/* Closed by default: a small "Activity" button (bottom right, with the failed count) opens the panel; Esc or × closes it.
+ * activity.pinned = open. Nothing opens it by itself, whatever happens to the requests. */
+let railLaunchEl = null;
+function setRailOpen(open) {
+  activity.pinned = open;
+  railEl?.classList.toggle('open', open);
+  paintRail();
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && activity.pinned) setRailOpen(false); });
+
 function activityRail() {
   if (!activity.loaded) loadActivity();
   ensureActivityTimer();
-  railEl = h('aside', { class: 'rail' + (activity.pinned ? ' pinned' : '') });
+  railEl = h('aside', { class: 'rail' + (activity.pinned ? ' open' : '') });
+  railLaunchEl = h('button', { type: 'button', class: 'rail-launch', title: 'Show Activity', onclick: () => setRailOpen(true) });
   paintRail();
-  return h('div', { class: 'rail-slot' }, railEl);
+  return h('div', { class: 'rail-slot' }, railLaunchEl, railEl);
 }
 
 function paintRail() {
-  if (!railEl) return;
+  if (railLaunchEl) {
+    const failed = activity.entries.filter(isBad).length;
+    railLaunchEl.hidden = activity.pinned;
+    railLaunchEl.replaceChildren('Activity', failed ? h('span', { class: 'pill bad' }, `${failed} failed`) : null);
+  }
+  if (!railEl || !activity.pinned) return;
   const top = railEl.scrollTop;
   railEl.replaceChildren(...activityContent().filter(Boolean));
   railEl.scrollTop = top;
@@ -1205,7 +1221,7 @@ function activityContent() {
     h('h2', null, h('span', { class: 'grow' }, 'Activity'),
       problems ? h('span', { class: 'pill bad' }, `${problems} failed`) : null,
       last ? h('span', { class: 'meta' }, clock(last.t)) : null,
-      h('button', { type: 'button', class: 'pin', onclick: () => { activity.pinned = !activity.pinned; railEl.classList.toggle('pinned', activity.pinned); paintRail(); } }, activity.pinned ? 'Unpin' : 'Pin open')),
+      h('button', { type: 'button', class: 'pin', title: 'Close (Esc)', onclick: () => setRailOpen(false) }, '×')),
     h('div', { class: 'actions x' },
       h('button', { type: 'button', onclick: () => loadActivity() }, 'Refresh'),
       h('button', { type: 'button', class: 'danger', disabled: activity.entries.length ? null : true, onclick: async () => {

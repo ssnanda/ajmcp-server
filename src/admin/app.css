@@ -281,26 +281,21 @@ label.check input { width: auto; min-height: 0; }
 .topbar h1 a:hover { text-decoration: underline; }
 @media (max-width: 720px) { .vsplit { grid-template-columns: 1fr; } }
 
-/* dashboard: main column + activity rail on the right */
-.dash { --rail-w: 320px; display: grid; grid-template-columns: minmax(0, 1fr) var(--rail-w); gap: 14px; align-items: start; }
+/* dashboard: one column; Activity is a closed panel opened from the bottom-right button (app.js activityRail) */
+.dash { display: block; }
 .dash-main { min-width: 0; }
 .controls { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 14px; align-items: start; margin-bottom: 14px; }
 .controls > .card { margin: 0; }
-.rail-slot { align-self: stretch; min-width: 0; }
-.rail { position: sticky; top: 8px; z-index: 20; width: var(--rail-w); height: calc(100vh - 16px); overflow: auto; padding: 12px;
-  background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
-  transition: width .18s ease .3s, margin-left .18s ease .3s; }
-/* Widens leftwards over the page: right edge stays put. */
-.rail:hover, .rail.pinned { --x: min(1040px, calc(100vw - 48px)); width: var(--x); margin-left: calc(var(--rail-w) - var(--x)); box-shadow: 0 10px 40px rgba(0, 0, 0, .22); transition-delay: .12s; }
-@media (min-width: 1101px) { .rail:not(:hover):not(.pinned) .x { display: none; } }
+.rail-launch { position: fixed; right: 16px; bottom: 16px; z-index: 30; display: inline-flex; align-items: center; gap: 6px;
+  box-shadow: var(--shadow); }
+.rail-launch[hidden] { display: none; }
+.rail { display: none; position: fixed; top: 8px; right: 8px; bottom: 8px; z-index: 40; width: min(1040px, calc(100vw - 16px));
+  overflow: auto; padding: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, .22); }
+.rail.open { display: block; }
 .rail > h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 8px; display: flex; align-items: center; gap: 8px; }
 .rail > h2 .grow { flex: 1; }
-.rail .pin { min-height: 28px; padding: 3px 8px; font-size: 12px; text-transform: none; letter-spacing: 0; }
-@media (max-width: 1100px) {
-  .dash { grid-template-columns: 1fr; }
-  .rail, .rail:hover, .rail.pinned { position: static; width: auto; margin-left: 0; height: auto; max-height: 70vh; box-shadow: var(--shadow); }
-  .rail .pin { display: none; }
-}
+.rail .pin { min-height: 28px; padding: 3px 10px; font-size: 16px; line-height: 1; text-transform: none; letter-spacing: 0; }
 @media (max-width: 900px) { .controls { grid-template-columns: 1fr; } }
 
 /* numbered login steps with copyable commands */
@@ -331,7 +326,7 @@ code, .command { overflow-wrap: anywhere; }
   .tree { max-height: 38vh; }
   .split .panel { padding: 12px; }
   .bubble { max-width: 100%; }
-  .rail { padding: 10px; max-height: none; }
+  .rail { padding: 10px; }
   .rail .actions { gap: 6px; }
   .rail select.kind { flex: 1 1 100%; }
   /* Activity + Open sessions: each row wraps as a card instead of an 8-column table. */
