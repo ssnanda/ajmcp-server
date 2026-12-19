@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { aiUsage, openUsage, startUsageChecks, parseAgyUsage, parseClaudeUsage, parseCodexUsage } from '../src/ai-usage.js';
-import { oneEach } from '../src/cli.js';
+import { agyPicks } from '../src/cli.js';
 import { NvidiaUsage } from '../src/nvidia-usage.js';
 import { clearHealth, healthView, noteFailure, providerChain } from '../src/fallback.js';
 
@@ -96,7 +96,8 @@ test('the server checks by itself, only when due, and knows the numbers after a 
   openUsage('');
 });
 
-test('one Antigravity entry per model, at high effort', () => {
-  assert.deepEqual(oneEach(['gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-low', 'gemini-4-carbon-medium', 'gemini-4-carbon-high', 'gemini-pro-orchestrator', 'claude-opus-5-5-low', 'claude-opus-5-5-medium', 'claude-opus-5-5-high', 'gpt-x']),
-    ['gemini-4-neon-high', 'gemini-4-carbon-high', 'claude-opus-5-5-high', 'gpt-x']);
+test('Antigravity offers one Claude and one Gemini model', () => {
+  assert.deepEqual(agyPicks(['gemini-4-neon-high', 'gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-pro-orchestrator-neon', 'claude-opus-5-5-low', 'claude-opus-5-5-medium', 'claude-sonnet-5-5-medium']),
+    ['claude-opus-5-5-medium', 'gemini-4-neon-medium']);
+  assert.deepEqual(agyPicks(['new-a', 'new-b', 'new-a']), ['new-a', 'new-b']);
 });
