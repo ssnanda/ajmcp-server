@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig } from '../src/config.js';
@@ -16,7 +16,7 @@ function fakeSpawn({ out = 'Hello there', code = 0 } = {}) {
     const child = new EventEmitter();
     let written = '';
     child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
-    child.stdin = { end: (text) => { written = text; setImmediate(() => { child.stdout.emit('data', Buffer.from(out)); child.emit('close', code); }); }, on() {} };
+    child.stdin = { end: (text) => { written = text || ''; setImmediate(() => { child.stdout.emit('data', Buffer.from(out)); child.emit('close', code); }); }, on() {} };
     child.kill = () => {};
     calls.push({ file, args, options, get stdin() { return written; } });
     return child;
@@ -76,4 +76,25 @@ test('known CLI failures get specific codes', () => {
   assert.equal(cliFailureCode("You've hit your usage limit"), 'cli_usage_limit');
   assert.equal(cliFailureCode('segfault'), 'cli_failed');
   assert.equal(cliFailureCode(''), 'cli_failed');
+});
+
+test('muse CLI: prompt by private file in its own folder, API key only for muse, shell held', async () => {
+  const { fn, calls } = fakeSpawn();
+  let sent = '';
+  const spawnFn = (file, args, options) => { sent = readFileSync(args[args.indexOf('--prompt-file') + 1], 'utf8'); return fn(file, args, options); };
+  const cfg = { ...config, museToken: 'meta-test-key', agentWorkspace: dir };
+  const reply = await runCli({ provider: 'muse-cli', model: 'muse-spark-1.2', systemPrompt: 'Be brief.' }, [{ role: 'user', content: 'Hi there' }], cfg, { spawnFn });
+  assert.equal(reply.text, 'Hello there');
+  const [call] = calls;
+  assert.equal(call.file, 'muse');
+  assert.equal(call.args[0], 'exec');
+  assert.equal(call.args[call.args.indexOf('--approval-mode') + 1], 'untrusted');
+  assert.equal(call.args.some((a) => /yolo|disable-sandbox/.test(a) || a.includes('Hi there')), false);
+  assert.match(sent, /Be brief\.[\s\S]*User: Hi there/);
+  assert.equal(call.stdin, '');
+  assert.equal(call.options.env.META_API_KEY, 'meta-test-key');
+  assert.equal(call.options.env.CLAUDE_CODE_OAUTH_TOKEN, undefined);
+  assert.notEqual(call.options.cwd, dir);
+  assert.equal(existsSync(call.options.cwd), false, 'the prompt copy is gone afterwards');
+  assert.equal(cliLoggedIn(config, 'muse'), false);
 });

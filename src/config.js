@@ -23,12 +23,13 @@ function parseSites(raw, allowEmpty = false) {
       throw new Error(`Site ${id} needs a unique random secret (32+ characters)`);
     }
     if (ids.has(id) || tokens.has(token)) throw new Error('Duplicate site id or token');
-    if (site.provider && !['openai', 'anthropic', 'nvidia', 'ollama', 'claude-cli', 'codex-cli', 'antigravity-cli', 'copilot-cli'].includes(site.provider)) throw new Error('Unknown site provider');
+    if (site.provider && !['openai', 'anthropic', 'nvidia', 'ollama', 'claude-cli', 'codex-cli', 'antigravity-cli', 'copilot-cli', 'muse-cli'].includes(site.provider)) throw new Error('Unknown site provider');
     ids.add(id); tokens.add(token);
     return Object.freeze({
       id, token, provider: site.provider || 'openai',
       model: String(site.model || ''),
       systemPrompt: String(site.systemPrompt || '').slice(0, 12000),
+      internal: site.internal === true,
       routeLabel: String(site.routeLabel || '').slice(0, 200),
       transferTargets: Array.isArray(site.transferTargets) ? site.transferTargets.map(String).slice(0, 10) : []
     });
@@ -67,6 +68,7 @@ export function loadConfig(env = process.env, read = readFileSync) {
     nvidiaApiKey: env.NVIDIA_NIM_API_KEY || '',
     claudeOauthToken: env.CLAUDE_CODE_OAUTH_TOKEN || '',
     copilotToken: env.COPILOT_GITHUB_TOKEN || '',
+    museToken: env.META_API_KEY || '',
     openaiModel: env.OPENAI_MODEL || '',
     anthropicModel: env.ANTHROPIC_MODEL || '',
     nvidiaModel: env.NVIDIA_NIM_MODEL || '',
@@ -80,7 +82,7 @@ export function loadConfig(env = process.env, read = readFileSync) {
       tunnelReadyFile: env.OLLAMA_TUNNEL_READY_FILE || '/run/ollama-tunnel/ready'
     },
     // Master switch (claude | codex | antigravity | empty = every site uses its own provider). The admin UI setting wins once saved.
-    master: { provider: ['claude', 'codex', 'antigravity', 'copilot', 'nvidia', 'ollama'].includes(String(env.AI_MASTER_PROVIDER || '').toLowerCase()) ? String(env.AI_MASTER_PROVIDER).toLowerCase() : '', models: { claude: '', codex: '', antigravity: '', copilot: '', nvidia: '', ollama: '' }, fallback: [...DEFAULT_FALLBACK_ORDER] },
+    master: { provider: ['claude', 'codex', 'antigravity', 'copilot', 'muse', 'nvidia', 'ollama'].includes(String(env.AI_MASTER_PROVIDER || '').toLowerCase()) ? String(env.AI_MASTER_PROVIDER).toLowerCase() : '', models: { claude: '', codex: '', antigravity: '', copilot: '', muse: '', nvidia: '', ollama: '' }, fallback: [...DEFAULT_FALLBACK_ORDER] },
     // Per-call time limits in seconds, keyed by model id or provider (admin UI). Anything not listed keeps the default timeout.
     timeouts: {},
     allowedHosts: new Set((env.ALLOWED_HOSTS || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean)),

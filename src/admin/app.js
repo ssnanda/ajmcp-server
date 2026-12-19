@@ -4,9 +4,9 @@ let state = null;
 let cli = null;             // installed CLI versions + login state
 let freebuff = null;        // interactive-only CLI status
 let toolVersions = null;    // pinned / installed / npm latest
-const PROVIDERS = [['anthropic', 'Anthropic API'], ['openai', 'OpenAI API'], ['nvidia', 'NVIDIA NIM'], ['ollama', 'Remote Ollama'], ['claude-cli', 'Claude subscription (CLI)'], ['codex-cli', 'ChatGPT subscription (Codex CLI)'], ['antigravity-cli', 'Google Antigravity (CLI)'], ['copilot-cli', 'GitHub Copilot (CLI)']];
-const MASTER_CHOICES = [['', 'Per assistant'], ['claude', 'Claude'], ['codex', 'Codex'], ['antigravity', 'Antigravity'], ['copilot', 'Copilot'], ['nvidia', 'NVIDIA'], ['ollama', 'Ollama']];
-const MASTER_PROVIDER = { claude: 'claude-cli', codex: 'codex-cli', antigravity: 'antigravity-cli', copilot: 'copilot-cli', nvidia: 'nvidia', ollama: 'ollama' };
+const PROVIDERS = [['anthropic', 'Anthropic API'], ['openai', 'OpenAI API'], ['nvidia', 'NVIDIA NIM'], ['ollama', 'Remote Ollama'], ['claude-cli', 'Claude subscription (CLI)'], ['codex-cli', 'ChatGPT subscription (Codex CLI)'], ['antigravity-cli', 'Google Antigravity (CLI)'], ['copilot-cli', 'GitHub Copilot (CLI)'], ['muse-cli', 'Meta Muse (CLI)']];
+const MASTER_CHOICES = [['', 'Per assistant'], ['claude', 'Claude'], ['codex', 'Codex'], ['antigravity', 'Antigravity'], ['copilot', 'Copilot'], ['muse', 'Muse'], ['nvidia', 'NVIDIA'], ['ollama', 'Ollama']];
+const MASTER_PROVIDER = { claude: 'claude-cli', codex: 'codex-cli', antigravity: 'antigravity-cli', copilot: 'copilot-cli', muse: 'muse-cli', nvidia: 'nvidia', ollama: 'ollama' };
 const isCli = (p) => p.endsWith('-cli');
 // Views: the dashboard plus focused Settings pages.
 const VIEWS = ['dashboard', 'providers', 'connections', 'github', 'spam', 'followups', 'actions', 'roadmap', 'account'];
@@ -128,17 +128,19 @@ function generalPanel(site) {
   prompt.value = site.systemPrompt;
   // Routing: what this assistant handles (shown to the assistants that can pass customers to it) and who it may pass to.
   const routeLabel = h('input', { value: site.routeLabel || '', placeholder: 'What it handles, e.g. NC LLC Agents: registered agent, LLC formation' });
-  const others = state.sites.filter((s) => s.id !== site.id);
+  const internal = h('input', { type: 'checkbox', checked: site.internal || null });
+  const others = site.internal ? [] : state.sites.filter((s) => s.id !== site.id && !s.internal);
   const boxes = others.map((o) => ({ id: o.id, box: h('input', { type: 'checkbox', checked: (site.transferTargets || []).includes(o.id) || null }) }));
   return [
     h('div', { class: 'row' }, field('Provider', provider), field('Model', model), list),
     h('div', null, h('label', null, 'Instructions (system prompt)'), prompt),
     h('div', { class: 'mt' }, field('What this assistant handles', routeLabel)),
+    h('label', { class: 'check' }, internal, ' Internal tasks only (no chat, texts or leads)'),
     others.length ? h('div', { class: 'mt' }, h('label', null, 'Can transfer customers to'),
       h('div', { class: 'meta' }, 'Text messages only. The AI asks the server to move a customer; the server checks this list.'),
       ...boxes.map(({ id, box }) => h('label', { class: 'check' }, box, ' ' + id))) : null,
     h('div', { class: 'actions mt' },
-      h('button', { class: 'primary', type: 'button', onclick: () => run(() => api('/sites/' + site.id, 'PUT', { provider: provider.value, model: model.value, systemPrompt: prompt.value, routeLabel: routeLabel.value, transferTargets: boxes.filter((b) => b.box.checked).map((b) => b.id) }).then(refresh), 'Saved ' + site.id) }, 'Save'))
+      h('button', { class: 'primary', type: 'button', onclick: () => run(() => api('/sites/' + site.id, 'PUT', { provider: provider.value, model: model.value, systemPrompt: prompt.value, routeLabel: routeLabel.value, internal: internal.checked, ...(site.internal ? {} : { transferTargets: boxes.filter((b) => b.box.checked).map((b) => b.id) }) }).then(refresh), 'Saved ' + site.id) }, 'Save'))
   ];
 }
 
@@ -422,6 +424,7 @@ function treeNode(site) {
       h('span', { class: 'dot tone-' + site.provider + (site.disabled ? ' off' : '') }),
       h('span', { class: 'tname', title: site.name || site.id }, site.id),
       site.assistantVersion ? h('span', { class: 'count', title: 'Assistant version' }, 'v' + site.assistantVersion) : null,
+      site.internal ? h('span', { class: 'pill' }, 'internal') : null,
       site.disabled ? h('span', { class: 'pill off' }, 'off') : null),
     opened ? h('div', { class: 'tkids' }, SECTIONS.map(([key, label]) => h('button', { type: 'button', class: 'tchild' + (here && sel.section === key ? ' on' : ''), onclick: () => { sel = { id: site.id, section: key, add: false }; go('dashboard'); } },
       label, key === 'knowledge' && site.knowledge.length ? h('span', { class: 'count' }, site.knowledge.length) : key === 'tests' && (site.tests || []).length ? h('span', { class: 'count' }, site.tests.length) : null))) : null);
@@ -437,7 +440,7 @@ function howView(how) {
 // pasteAlt: put the paste box behind a collapsed fallback (logins that are best done inside the pod).
 function cliRow(name, label, how, field, pasteAlt) {
   const info = cli && cli[name];
-  const isToken = field === 'claudeToken' || field === 'copilotToken';
+  const isToken = ['claudeToken', 'copilotToken', 'museToken'].includes(field);
   const input = h(isToken ? 'input' : 'textarea', isToken
     ? { type: 'password', autocomplete: 'off', placeholder: 'Paste token' } : { placeholder: field === 'agyAuth' ? 'Paste oauth token file' : 'Paste auth.json' });
   const status = !info ? h('span', { class: 'pill bad' }, 'unavailable')
@@ -574,6 +577,7 @@ function quickStatus() {
     provider('Codex', 'openai', cli && cli.codex),
     provider('Google', 'google', cli && cli.antigravity),
     provider('Copilot', 'copilot', cli && cli.copilot),
+    provider('Muse', 'muse', cli && cli.muse),
     provider('Freebuff', 'freebuff', freebuff && { loggedIn: freebuff.loggedIn }),
     button('API keys', `${keys}/3`, keys === 3, () => { vendor = 'openai'; go('providers'); }));
 }
@@ -627,7 +631,7 @@ function timeoutsPanel() {
 }
 
 /* ---------- AI Providers: one entry per vendor; its subscription login, API key or connection on the right ---------- */
-const VENDORS = [['openai', 'ChatGPT', 'OpenAI'], ['anthropic', 'Claude', 'Anthropic'], ['nvidia', 'NVIDIA NIM', 'NVIDIA'], ['google', 'Google', 'Antigravity'], ['freebuff', 'Freebuff', 'Interactive CLI'], ['ollama', 'Ollama', 'Self-hosted'], ['copilot', 'GitHub Copilot', 'GitHub']];
+const VENDORS = [['openai', 'ChatGPT', 'OpenAI'], ['anthropic', 'Claude', 'Anthropic'], ['nvidia', 'NVIDIA NIM', 'NVIDIA'], ['google', 'Google', 'Antigravity'], ['freebuff', 'Freebuff', 'Interactive CLI'], ['ollama', 'Ollama', 'Self-hosted'], ['copilot', 'GitHub Copilot', 'GitHub'], ['muse', 'Muse', 'Meta']];
 let vendor = 'openai';
 const cliTone = (i) => !i || !i.version ? 'bad' : i.loggedIn ? 'on' : 'off';
 
@@ -640,6 +644,7 @@ function vendorPills(key) {
   if (key === 'google') return [sub('antigravity', 'Subscription')];
   if (key === 'freebuff') return [h('span', { class: 'pill ' + (freebuff && freebuff.loggedIn ? 'on' : 'off') }, freebuff && freebuff.loggedIn ? 'Ready' : 'Login needed')];
   if (key === 'copilot') return [sub('copilot', 'Token')];
+  if (key === 'muse') return [sub('muse', 'API key')];
   const o = state.ollama || {};
   return [h('span', { class: 'pill ' + (o.tunnelConnected ? 'on' : 'off') }, o.tunnelConnected ? 'Connected' : 'Disconnected')];
 }
@@ -672,6 +677,10 @@ function vendorBody(key) {
     cliRow('copilot', 'GitHub Copilot', [
       ['On GitHub: Settings → Developer settings → Personal access tokens → Fine-grained tokens → create one with the Copilot Requests permission.'],
       ['Paste it below, click Save login, then Test.']], 'copilotToken'))];
+  if (key === 'muse') return [h('div', { class: 'grid2' },
+    cliRow('muse', 'Meta Muse', [
+      ['On dev.meta.ai: create a pay-as-you-go API key (not the subscription key).'],
+      ['Paste it below, click Save login, then Test.']], 'museToken'))];
   if (key === 'freebuff') return [freebuffPanel()];
   return ollamaPanel();
 }
@@ -1134,7 +1143,7 @@ function insuranceDetail(entry) {
         cli_queue_full: 'AJMCP CLI queue full',
         cli_queue_timeout: 'Timed out waiting for an AJMCP CLI slot',
       }[d.error];
-      const result = d.running ? 'Running' : localError || d.error || p?.error || (p ? p.count + ' policies · ' + p.skipped + ' skipped' : 'No reply');
+      const result = d.running ? 'Running' : localError || d.error || p?.error || (p ? p.count ? p.count + ' policies' : 'No policy in it' : 'No reply');
       content.replaceChildren(
         h('p', { class: 'meta' }, [entry.requestId, d.provider, d.model, d.fallback && 'Fallback · ' + d.fallback].filter(Boolean).join(' · ')),
         h('strong', null, result),
@@ -1142,11 +1151,7 @@ function insuranceDetail(entry) {
         section('System instructions', d.system ?? 'No prompt captured'),
         section('Model input · Task, email and extracted file text', d.prompt ?? 'No prompt captured', !p),
         section('Received · Model reply', d.reply ?? 'No reply received', !!p?.error),
-        section('AJOps parse preview', [
-          'Read JSON from the first { through the last }. Require a policies array and keep object entries.',
-          'File numbers start at 1. AJOps maps each to a document ID or 0 if unmatched. Save status is unavailable here.',
-          p?.fields ?? result
-        ].join('\n\n'), !!p));
+        section('Checked answer', p?.fields ?? [result, ...(p?.issues || [])].join('\n'), !!p));
     } catch (error) { content.textContent = error.message; }
   }
   refresh();

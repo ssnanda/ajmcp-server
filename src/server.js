@@ -93,6 +93,10 @@ function requestPurpose(req, body) {
 /** Back-office AI work, not a customer talking: no spam filter, follow-up, routing, actions or chat transcript. */
 const INTERNAL_PURPOSES = new Set(['email-triage', 'bookkeeping', 'insurance', 'lead-outreach', 'lead-draft', 'internal', 'email-review']);
 
+/** What an internal assistant's token may reach: its tasks, and its own settings. Everything else talks to customers. */
+const internalRoute = (path) => ['/v1/assistant', '/v1/capabilities', '/v1/access-token'].includes(path) || path.startsWith('/v1/site/');
+const JOB_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$/;
+
 /** Short stable id for one chat, used only to group Activity rows. Never contains message text. */
 function conversationTag(conversationId, messages) {
   const first = Array.isArray(messages) ? messages.find((m) => m && m.role === 'user' && typeof m.content === 'string') : null;
@@ -278,6 +282,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
       const identity = identityForBearer(req.headers.authorization, config);
       if (!identity) { status = 401; note.error = req.headers.authorization ? 'bad_or_disabled_token' : 'no_token'; return json(res, status, { error: 'unauthorized' }, id); }
       note.site = identity.id; note.via = identity.via;
+      if (identity.site?.internal && !internalRoute(path)) { status = 403; note.error = 'internal_assistant'; return json(res, status, { error: 'internal_assistant' }, id); }
 
       if (path === '/mcp' && ['POST', 'GET', 'DELETE'].includes(req.method)) {
         const site = authorizeSite(identity);
@@ -291,7 +296,8 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
         return json(res, status, {
           version: APP_VERSION, id: identity.id,
           kind: identity.kind, provider: effective?.provider || null, model: effective?.model || null,
-          endpoints: ['/v1/chat', '/v1/ajcore/reply', '/v1/actions', '/v1/conversations', '/v1/assistant', '/v1/followups', '/mcp'],
+          ...(identity.site?.internal ? { internal: true } : {}),
+          endpoints: identity.site?.internal ? ['/v1/assistant'] : ['/v1/chat', '/v1/ajcore/reply', '/v1/actions', '/v1/conversations', '/v1/assistant', '/v1/followups', '/mcp'],
           agentsEnabled: identity.kind === 'admin' && config.enableAgentJobs
         }, id);
       }
@@ -346,7 +352,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
         const meta = filterMeta(site, body);
         if (!meta.conversationKey && meta.sessionId == null) { status = 400; return json(res, status, { error: 'invalid_conversation' }, id); }
         if (path.endsWith('/assign')) {
-          const target = config.sites.find((x) => x.id === body.assistant && !x.disabled);
+          const target = config.sites.find((x) => x.id === body.assistant && !x.disabled && !x.internal);
           if (!meta.conversationKey || !target || !(target.id === site.id || (site.transferTargets || []).includes(target.id))) { status = 400; return json(res, status, { error: 'invalid_assistant' }, id); }
           status = 200; return json(res, status, { ok: convs.assign(site.id, meta.conversationKey, { assistant: target.id, about: typeof body.about === 'string' ? body.about : '' }) }, id);
         }
@@ -378,7 +384,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
         const ckey = it.conversation;
         if (meta.sessionId != null) note.sessionId = meta.sessionId;
         if (meta.conversationKey) note.conversationKey = meta.conversationKey;
-        const active = config.sites.find((x) => x.id === it.assistant && !x.disabled) || site;
+        const active = config.sites.find((x) => x.id === it.assistant && !x.disabled && !x.internal) || site;
         Object.assign(note, describeModel(active, config));
         const acts = { offer: cleanOffer(turn.offer), done: [...(turn.done || []), it], earlier: [] };
         acts.earlier = actions.earlier(ckey, acts.done.map((d) => d.id).filter(Boolean));
@@ -410,7 +416,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
           if (claimed.skip) { status = 200; note.filtered = `followup:${claimed.skip}`; return json(res, status, { skip: claimed.skip }, id); }
           const it = claimed.it;
           // The conversation's active assistant answers (SMS can be routed away from the token's own assistant).
-          const usable = (sid) => config.sites.find((x) => x.id === sid && !x.disabled);
+          const usable = (sid) => config.sites.find((x) => x.id === sid && !x.disabled && !x.internal);
           const active = (it.channel === 'sms' && it.conversationKey && usable((convs.get(site.id, it.conversationKey) || {}).active)) || usable(it.assistant) || site;
           Object.assign(note, describeModel(active, config), { channel: it.channel, assistant: active.id });
           if (it.sessionId != null) note.sessionId = it.sessionId;
@@ -534,8 +540,12 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
         const body = await readBody(req, config.maxAssistantChars + 40000);
         Object.assign(note, describeModel(site, config));
         note.purpose = requestPurpose(req, body);
+        if (site.internal && body?.task !== true) throw new InputError('task_required');
+        // The caller's own id of this job: the same on every attempt, so its attempts can be found together.
+        if (JOB_RE.test(String(body?.jobId || ''))) note.job = String(body.jobId);
+        if (site.assistantVersion) note.assistantVersion = site.assistantVersion;
         const slot = limiter.acquire(identity);
-        if (!slot.ok) { status = slot.status; return json(res, status, { error: slot.code }, id); }
+        if (!slot.ok) { status = slot.status; note.error = slot.code; return json(res, status, { error: slot.code }, id); }
         try {
           let turn;
           const audit = note.purpose === 'insurance' && body?.task === true ? note : undefined;
@@ -544,7 +554,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
           stats.ok(site.id);
           const { fallback, ...answer } = turn; // admin activity only, not for the caller
           Object.assign(note, { provider: turn.provider, model: turn.model, fallback });
-          status = 200; return json(res, status, { requestId: id, site: site.id, ...answer }, id);
+          status = 200; return json(res, status, { requestId: id, site: site.id, ...(note.assistantVersion ? { assistantVersion: note.assistantVersion } : {}), ...(note.job ? { jobId: note.job } : {}), ...answer }, id);
         } finally { slot.release(); }
       }
       if (req.method === 'POST' && path === '/v1/agents/run') {
@@ -581,7 +591,8 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
       if (Array.isArray(note.transcript)) note.transcript = maskSensitive(note.transcript);   // no SSN or card number is kept
       const entry = { t: new Date().toISOString(), requestId: id, method: req.method, route: logRoute, status: res.statusCode || status, ms: Date.now() - start, ...note };
       console.info(JSON.stringify({ t: entry.t, requestId: id, method: req.method, route: logRoute, status: entry.status, durationMs: entry.ms,
-        site: note.site, channel: note.channel, sessionId: note.sessionId, provider: note.provider, model: note.model, fallback: note.fallback, error: note.error }));
+        site: note.site, channel: note.channel, sessionId: note.sessionId, provider: note.provider, model: note.model, fallback: note.fallback, error: note.error,
+        purpose: note.purpose, job: note.job, assistantVersion: note.assistantVersion, outcome: note.outcome, attempts: note.attempts }));
       // Only the API routes matter here; browser page loads, favicon and probes would only add noise.
       // A successful /v1/filter/check is a read-only verdict polled by AJOps (no AI, nothing saved): it would bury the real
       // rows, so only a failed one is listed.
@@ -601,7 +612,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
           `- HTTP status: ${entry.status}`,
         ];
         if (entry.error) lines.push(`- Error: ${entry.error}`);
-        if (preview?.error) lines.push(`- Parse error: ${preview.error}`);
+        if (preview?.error) lines.push(`- Parse error: ${preview.error}: ${preview.issues.join('; ')}`);
         lines.push('', '## Instructions', '', system, '', '## Input', '', prompt);
         if (reply) lines.push('', '## Response', '', reply);
         if (preview?.fields) lines.push('', `## Extracted policies (${preview.count})`, '', preview.fields);

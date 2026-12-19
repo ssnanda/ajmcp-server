@@ -114,10 +114,10 @@ export class ConversationStore {
   }
 }
 
-const usable = (config, id) => config.sites.find((s) => s.id === id && !s.disabled) || null;
+const usable = (config, id) => config.sites.find((s) => s.id === id && !s.disabled && !s.internal) || null; // internal: never a customer's assistant
 
 const routingFor = (config, site, arrivedFrom) => ({
-  targets: (site.transferTargets || []).map((id) => config.sites.find((s) => s.id === id && !s.disabled)).filter(Boolean).map((s) => ({ id: s.id, label: s.routeLabel || '' })),
+  targets: (site.transferTargets || []).map((id) => usable(config, id)).filter(Boolean).map((s) => ({ id: s.id, label: s.routeLabel || '' })),
   arrivedFrom: arrivedFrom || null
 });
 

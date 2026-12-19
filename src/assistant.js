@@ -3,6 +3,7 @@
 // so this works with any provider (API or CLI) through a plain JSON protocol, not provider-specific tool APIs.
 import { generateReply, InputError } from './provider.js';
 import { buildReference } from './knowledge.js';
+import { INSURANCE_SCHEMA, checkInsurance, fileCount } from './insurance-output.js';
 
 const NAME = /^[a-z][a-z0-9_]{1,48}$/;
 
@@ -13,6 +14,8 @@ export const TASK_ROLE = 'You complete one internal back-office task for a small
 
 /** Back-office reads of whole emails and files: nobody is waiting, so they may queue and run long. Total time in ms, shorter than the caller's own limit. */
 export const LONG_TASK_MS = Object.freeze({ insurance: 580_000, 'email-review': 280_000 });
+/** A correction is asked for only when this much of the task's time is left. */
+const REPAIR_MIN_MS = 60_000;
 
 /** task + ownInstructions: true: a dedicated back-office assistant (e.g. the insurance parser) also brings its own instructions and knowledge. */
 const taskRole = (site, own) => [TASK_ROLE, ...(own ? [site.systemPrompt, buildReference(site.knowledge)] : [])].filter(Boolean).join('\n\n');
@@ -99,32 +102,39 @@ export async function runAssistantTurn(site, body, config, fetchFn, audit) {
     audit.subject = request.messages[0].content.match(/^Subject: (.+)$/m)?.[1]?.slice(0, 120);
     audit.insurance = { system: bounded(assistantSite.systemPrompt), prompt: bounded(prompt) };
   }
-  const reply = await generateReply(assistantSite, [{ role: 'user', content: prompt }], { ...config, longMs: LONG_TASK_MS[purpose], maxMessageChars: config.maxAssistantChars + 20000 }, fetchFn);
-  const output = parseAssistantOutput(reply.text, request.tools.map((t) => t.name));
-  if (audit) {
-    audit.insurance.reply = bounded(reply.text);
-    const result = previewInsurance(output.text);
-    audit.parseError = result.error;
-    audit.policyCount = result.count;
-    audit.insurance.preview = result;
+  const started = Date.now();
+  const longMs = LONG_TASK_MS[purpose];
+  const ask = async (content, ms) => {
+    const r = await generateReply(assistantSite, [{ role: 'user', content }], { ...config, longMs: ms, maxMessageChars: config.maxAssistantChars + 50000 }, fetchFn);
+    return { r, out: parseAssistantOutput(r.text, request.tools.map((t) => t.name)) };
+  };
+  let { r: reply, out: output } = await ask(prompt, longMs);
+  if (purpose !== 'insurance') return { ...output, provider: reply.provider, model: reply.model, ...(reply.fallback ? { fallback: reply.fallback } : {}) };
+
+  // The answer is data that gets filed: it must have the agreed shape. One correction is asked for, never more.
+  const files = fileCount(prompt);
+  let checked = checkInsurance(output.text, files);
+  let attempts = 1;
+  const left = longMs - (Date.now() - started);
+  if (checked.error && left >= REPAIR_MIN_MS) {
+    attempts = 2;
+    const again = `${prompt}\n\nYour previous answer cannot be used: ${checked.issues.join('; ')}.\nPrevious answer:\n${reply.text.slice(0, 20000)}\n\nReturn the complete corrected JSON object only. Use null for anything the papers do not state.`;
+    try {
+      ({ r: reply, out: output } = await ask(again, left));
+      checked = checkInsurance(output.text, files);
+    } catch { /* the first answer's problem is the one reported */ }
   }
-  return { ...output, provider: reply.provider, model: reply.model, ...(reply.fallback ? { fallback: reply.fallback } : {}) };
+  const outcome = checked.error ? 'invalid' : checked.data.policies.length ? 'extracted' : 'no_match';
+  if (audit) {
+    Object.assign(audit, { provider: reply.provider, model: reply.model, outcome, attempts, parseError: checked.error, policyCount: checked.data?.policies.length });
+    audit.insurance.reply = bounded(reply.text);
+    audit.insurance.preview = checked.error ? { error: checked.error, issues: checked.issues } : { count: checked.data.policies.length, fields: bounded(JSON.stringify(checked.data.policies, null, 2)) };
+  }
+  // 422, not 502: the AI answered, so trying the same thing again is up to a person.
+  if (checked.error) throw new InputError(checked.error, 422);
+  return { ...output, outcome, attempts, schema: INSURANCE_SCHEMA, provider: reply.provider, model: reply.model, ...(reply.fallback ? { fallback: reply.fallback } : {}) };
 }
 
 function bounded(text = '') {
   return text.length > 100000 ? text.slice(0, 100000) + '\n[truncated from ' + text.length + ' characters]' : text;
-}
-
-// Mirror AJOps lib/insurance/read.ts extract(). Only AJOps knows the document IDs and save outcome.
-function previewInsurance(text = '') {
-  let data;
-  try { data = JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? ''); }
-  catch { return { error: 'Unreadable JSON' }; }
-  if (!Array.isArray(data.policies)) return { error: 'Missing or invalid policies array' };
-  const policies = data.policies.filter(p => p && typeof p === 'object');
-  let fields = '[Large or deeply nested reply — see response]';
-  try {
-    if (text.length <= 100000) fields = bounded(JSON.stringify(policies, null, 2));
-  } catch { /* A diagnostic must never interrupt delivery of the reply. */ }
-  return { count: policies.length, skipped: data.policies.length - policies.length, fields };
 }

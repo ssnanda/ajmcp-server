@@ -1,7 +1,7 @@
 import { spawn, execFile } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 import { agentProviderFor, timeoutMs } from './master.js';
-import { cliHome } from './cli.js';
+import { MUSE_ARGS, cliHome, museEnv } from './cli.js';
 
 function toolEnv(config, provider) {
   // Explicit allowlist: never pass SITES_JSON, ADMIN_TOKEN, or other application secrets.
@@ -14,6 +14,7 @@ function toolEnv(config, provider) {
   const master = config.master && config.master.provider; // master on: the tool's subscription login, never an API key
   if (!master && provider === 'codex' && config.openaiApiKey) env.OPENAI_API_KEY = config.openaiApiKey;
   if (provider === 'copilot' && config.copilotToken) env.COPILOT_GITHUB_TOKEN = config.copilotToken;
+  if (provider === 'muse') Object.assign(env, museEnv(config));
   if (!master && provider === 'claude' && config.anthropicApiKey) env.ANTHROPIC_API_KEY = config.anthropicApiKey;
   return env;
 }
@@ -21,7 +22,7 @@ function toolEnv(config, provider) {
 export function runAgent(provider, prompt, config, spawnFn = spawn) {
   if (!config.enableAgentJobs) throw Object.assign(new Error('agent_jobs_disabled'), { status: 403 });
   provider = agentProviderFor(provider, config); // the master switch (when on) picks the tool for every job
-  if (!['codex', 'claude', 'antigravity', 'copilot'].includes(provider)) throw Object.assign(new Error('unknown_agent'), { status: 400 });
+  if (!['codex', 'claude', 'antigravity', 'copilot', 'muse'].includes(provider)) throw Object.assign(new Error('unknown_agent'), { status: 400 });
   if (typeof prompt !== 'string' || prompt.length < 1 || prompt.length > 4000) {
     throw Object.assign(new Error('invalid_prompt'), { status: 400 });
   }
@@ -31,7 +32,7 @@ export function runAgent(provider, prompt, config, spawnFn = spawn) {
   }
   try { accessSync(config.agentWorkspace, constants.R_OK); }
   catch { throw Object.assign(new Error('agent_workspace_unavailable'), { status: 503 }); }
-  const file = provider === 'codex' ? 'codex' : provider === 'antigravity' ? 'agy' : provider === 'copilot' ? 'copilot' : 'claude';
+  const file = provider === 'codex' ? 'codex' : provider === 'antigravity' ? 'agy' : provider === 'copilot' || provider === 'muse' ? provider : 'claude';
   const model = (config.master && config.master.provider === provider && config.master.models && config.master.models[provider]) || '';
   const args = provider === 'codex'
     ? ['exec', '--ephemeral', '--sandbox', 'read-only', '--skip-git-repo-check', ...(model ? ['-m', model] : []), prompt]
@@ -39,6 +40,8 @@ export function runAgent(provider, prompt, config, spawnFn = spawn) {
       ? ['--output-format', 'text', '--sandbox', ...(model ? ['--model', model] : []), '-p', prompt]
       : provider === 'copilot'
         ? ['-s', '--no-ask-user', '--no-auto-update', '--deny-tool=shell', '--deny-tool=write', ...(model ? ['--model', model] : []), '-p', prompt]
+        : provider === 'muse'
+        ? [...MUSE_ARGS, ...(model ? ['--model', model] : []), prompt]
         : ['-p', prompt, '--output-format', 'text', '--tools', '', '--no-session-persistence', ...(model ? ['--model', model] : [])];
 
   return new Promise((resolve, reject) => {
@@ -47,7 +50,7 @@ export function runAgent(provider, prompt, config, spawnFn = spawn) {
       env: toolEnv(config, provider), stdio: ['ignore', 'pipe', 'pipe']
     });
     let stdout = ''; let exceeded = false; let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeoutMs(config, { codex: 'codex-cli', claude: 'claude-cli', antigravity: 'antigravity-cli', copilot: 'copilot-cli' }[provider], model, config.agentTimeoutMs));
+    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeoutMs(config, { codex: 'codex-cli', claude: 'claude-cli', antigravity: 'antigravity-cli', copilot: 'copilot-cli', muse: 'muse-cli' }[provider], model, config.agentTimeoutMs));
     child.stdout?.on('data', chunk => {
       stdout += chunk.toString('utf8');
       if (stdout.length > 65536) { exceeded = true; child.kill('SIGKILL'); }
@@ -75,6 +78,6 @@ function fixedVersion(binary) {
 }
 
 export async function installedToolVersions() {
-  const [codex, claude, antigravity, copilot] = await Promise.all([fixedVersion('codex'), fixedVersion('claude'), fixedVersion('agy'), fixedVersion('copilot')]);
-  return { codex, claude, antigravity, copilot };
+  const [codex, claude, antigravity, copilot, muse] = await Promise.all([fixedVersion('codex'), fixedVersion('claude'), fixedVersion('agy'), fixedVersion('copilot'), fixedVersion('muse')]);
+  return { codex, claude, antigravity, copilot, muse };
 }

@@ -191,3 +191,21 @@ test('a new assistant starts with lead capture on and with transfers to and from
   store.removeSite('three');
   assert.ok(!store.sites().find((s) => s.id === 'one').transferTargets.includes('three'));
 });
+
+test('an internal assistant is no transfer target, is not offered, and does not join new assistants', async () => {
+  const config = loadConfig({ DATA_DIR: mkdtempSync(join(tmpdir(), 'ajmcp-int-')), OPENAI_API_KEY: 'sk-test-key-1234567890' });
+  const store = new SettingsStore(config);
+  store.load();
+  store.addSite({ id: 'front' });
+  store.addSite({ id: 'parser', internal: true });
+  store.addSite({ id: 'later' });
+  const byId = Object.fromEntries(store.sites().map((s) => [s.id, s]));
+  assert.deepEqual([byId.parser.internal, byId.parser.leadCapture, byId.parser.transferTargets], [true, false, []]);
+  assert.deepEqual([byId.front.transferTargets, byId.later.transferTargets], [['later'], ['front']]);
+
+  const { ask, config: chat, seen } = setup(script);
+  chat.sites = chat.sites.map((s) => (s.id === 'nc' ? { ...s, internal: true } : s));
+  const out = await ask('I need a registered agent');
+  assert.equal(out.assistant, 'front');
+  assert.equal(seen.length, 1);
+});

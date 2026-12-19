@@ -179,7 +179,7 @@ for (const site of config.sites) {
   if (typeof site.token !== 'string' || site.token.length < 32 || /REPLACE_WITH|EXAMPLE|SAMPLE/i.test(site.token)) throw new Error('Site '+site.id+' needs real 32+ character token');
   if (tokens.has(site.token)) throw new Error('Duplicate site token');
   tokens.add(site.token);
-  if (!['openai','anthropic','nvidia','ollama','claude-cli','codex-cli','antigravity-cli','copilot-cli'].includes(site.provider || 'openai')) throw new Error('Invalid site provider');
+  if (!['openai','anthropic','nvidia','ollama','claude-cli','codex-cli','antigravity-cli','copilot-cli','muse-cli'].includes(site.provider || 'openai')) throw new Error('Invalid site provider');
 }
 NODE
   ADMIN_TOKEN="${ADMIN_TOKEN:-}"

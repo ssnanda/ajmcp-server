@@ -205,7 +205,7 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
 
   const siteView = (site) => ({
     id: site.id, name: site.name || '', assistantVersion: site.assistantVersion || '', provider: site.provider, model: site.model, systemPrompt: site.systemPrompt,
-    disabled: Boolean(site.disabled), strict: site.strict !== false, fallback: site.fallback || '',
+    disabled: Boolean(site.disabled), strict: site.strict !== false, internal: site.internal === true, fallback: site.fallback || '',
     leadCapture: Boolean(site.leadCapture), leadInstructions: site.leadInstructions || '',
     routeLabel: site.routeLabel || '', transferTargets: site.transferTargets || [], tests: site.tests || [],
     knowledge: (site.knowledge || []).map((d) => ({ id: d.id, title: d.title, chars: d.text.length })), knowledgeChars: knowledgeChars(site.knowledge || []),
@@ -541,11 +541,16 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
         store.setKey('copilot', body.copilotToken);
         clearHealth('copilot-cli');
       }
+      if ('museToken' in body) {
+        if (body.museToken !== null && typeof body.museToken !== 'string') throw new AdminError('invalid_api_key');
+        store.setKey('muse', body.museToken);
+        clearHealth('muse-cli');
+      }
       if ('codexAuth' in body) { saveCodexAuth(config, body.codexAuth); clearHealth('codex-cli'); }
       if ('agyAuth' in body) { saveAgyAuth(config, body.agyAuth); clearHealth('antigravity-cli'); }
       return send(res, 200, await cliStatus(config));
     }
-    const cliTest = /^\/admin\/api\/cli\/(claude|codex|antigravity|copilot)\/test$/.exec(path);
+    const cliTest = /^\/admin\/api\/cli\/(claude|codex|antigravity|copilot|muse)\/test$/.exec(path);
     if (method === 'POST' && cliTest) {
       const provider = `${cliTest[1]}-cli`;
       try {

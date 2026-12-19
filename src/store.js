@@ -13,7 +13,7 @@ export class StoreError extends Error {
 const ID_RE = /^[a-z0-9][a-z0-9-_]{1,63}$/;
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 export const KEY_PROVIDERS = ['openai', 'anthropic', 'nvidia'];
-export const PROVIDERS = [...KEY_PROVIDERS, 'ollama', 'claude-cli', 'codex-cli', 'antigravity-cli', 'copilot-cli'];
+export const PROVIDERS = [...KEY_PROVIDERS, 'ollama', 'claude-cli', 'codex-cli', 'antigravity-cli', 'copilot-cli', 'muse-cli'];
 
 // Saved test texts (question + what we expect), used by the admin "Tests" tab. Small on purpose: admin request bodies are capped.
 function cleanTests(raw) {
@@ -45,7 +45,7 @@ function cleanSite(input, existing = {}) {
   // The assistant's own release number (e.g. 0.0.1), bumped by whoever edits it; '' = not versioned yet.
   const assistantVersion = String(input.assistantVersion ?? existing.assistantVersion ?? '').trim();
   if (assistantVersion && !/^\d{1,4}\.\d{1,4}\.\d{1,6}$/.test(assistantVersion)) throw new StoreError('invalid_assistant_version');
-  return { name, assistantVersion, provider, model, systemPrompt, tests, leadCapture: Boolean(input.leadCapture ?? existing.leadCapture), leadInstructions, disabled: Boolean(input.disabled ?? existing.disabled), strict: Boolean(input.strict ?? existing.strict ?? true), fallback, routeLabel, transferTargets };
+  return { name, assistantVersion, provider, model, systemPrompt, tests, leadCapture: Boolean(input.leadCapture ?? existing.leadCapture), leadInstructions, disabled: Boolean(input.disabled ?? existing.disabled), strict: Boolean(input.strict ?? existing.strict ?? true), internal: Boolean(input.internal ?? existing.internal), fallback, routeLabel, transferTargets };
 }
 
 // Assistant-management connection tokens (for /assistants/mcp). Short-lived on purpose: 15 minutes by default,
@@ -162,6 +162,8 @@ function toStored(site) {
     systemPrompt: site.systemPrompt || '',
     disabled: Boolean(site.disabled),
     strict: site.strict !== false,
+    // Back-office tasks only (/v1/assistant with task: true): no chat, texts, leads, follow-ups, MCP or transfers.
+    internal: site.internal === true,
     fallback: site.fallback || '',
     leadCapture: Boolean(site.leadCapture),
     // Routing: a short description other assistants see, and which assistants this one may pass a customer to.
@@ -185,7 +187,7 @@ export class SettingsStore {
   constructor(config) {
     this.config = config;
     this.file = config.dataDir ? join(config.dataDir, 'settings.json') : '';
-    this.env = { openai: config.openaiApiKey, anthropic: config.anthropicApiKey, nvidia: config.nvidiaApiKey, claude: config.claudeOauthToken, copilot: config.copilotToken, nvidiaModel: config.nvidiaModel || '', passwordHash: config.adminPasswordHash };
+    this.env = { openai: config.openaiApiKey, anthropic: config.anthropicApiKey, nvidia: config.nvidiaApiKey, claude: config.claudeOauthToken, copilot: config.copilotToken, muse: config.museToken, nvidiaModel: config.nvidiaModel || '', passwordHash: config.adminPasswordHash };
     this.envMaster = { provider: config.master ? config.master.provider : '', models: { ...emptyMaster().models, ...(config.master ? config.master.models : {}) }, fallback: [...((config.master && config.master.fallback) || [])] };
     this.state = { sites: undefined, keys: {}, passwordHash: '', passwordBase: '', master: undefined, nvidiaModel: '', timeouts: {}, connections: [], apiTokens: [], github: cleanGithub(), roadmap: cleanRoadmap(DEFAULT_ROADMAP) };
     this.onSitesChanged = null;   // (ids, reason) => void; set by the GitHub sync
@@ -200,7 +202,7 @@ export class SettingsStore {
     const data = JSON.parse(raw);
     this.state = {
       sites: Array.isArray(data.sites) ? data.sites.map(toStored) : undefined,
-      keys: { openai: String(data.keys?.openai || ''), anthropic: String(data.keys?.anthropic || ''), nvidia: String(data.keys?.nvidia || ''), claude: String(data.keys?.claude || ''), copilot: String(data.keys?.copilot || '') },
+      keys: { openai: String(data.keys?.openai || ''), anthropic: String(data.keys?.anthropic || ''), nvidia: String(data.keys?.nvidia || ''), claude: String(data.keys?.claude || ''), copilot: String(data.keys?.copilot || ''), muse: String(data.keys?.muse || '') },
       passwordHash: String(data.passwordHash || ''),
       passwordBase: String(data.passwordBase || ''),
       master: data.master && typeof data.master === 'object' ? cleanMaster(data.master) : undefined,
@@ -224,6 +226,7 @@ export class SettingsStore {
     config.nvidiaModel = state.nvidiaModel || env.nvidiaModel; // for NVIDIA calls with no model of their own
     config.claudeOauthToken = state.keys.claude || env.claude;
     config.copilotToken = state.keys.copilot || env.copilot;
+    config.museToken = state.keys.muse || env.muse;
     config.timeouts = state.timeouts || {};
     config.master = state.master || this.envMaster; // the saved switch wins; otherwise the deploy's AI_MASTER_PROVIDER
     // A password changed in the UI wins, unless the deploy script later issued a new one (--reset-admin).
@@ -270,10 +273,11 @@ export class SettingsStore {
     const sites = this.sites();
     if (sites.some((s) => s.id === id)) throw new StoreError('site_exists', 409);
     const token = randomBytes(32).toString('hex');
-    // Defaults for a new assistant: lead capture on, and it can transfer to every other assistant (and they to it).
-    const others = sites.map((s) => s.id);
-    const site = toStored({ id, token, ...cleanSite({ ...input, leadCapture: input.leadCapture ?? true, transferTargets: input.transferTargets ?? others.slice(0, 10) }) });
-    const updated = sites.map((s) => (input.transferTargets === undefined && !s.transferTargets.includes(id) && s.transferTargets.length < 10 ? { ...s, transferTargets: [...s.transferTargets, id] } : s));
+    // Defaults for a new assistant: lead capture on, and it can transfer to every other assistant (and they to it). Internal ones take no part.
+    const internal = input.internal === true;
+    const others = internal ? [] : sites.filter((s) => !s.internal).map((s) => s.id);
+    const site = toStored({ id, token, ...cleanSite({ ...input, leadCapture: input.leadCapture ?? !internal, transferTargets: input.transferTargets ?? others.slice(0, 10) }) });
+    const updated = sites.map((s) => (!internal && !s.internal && input.transferTargets === undefined && !s.transferTargets.includes(id) && s.transferTargets.length < 10 ? { ...s, transferTargets: [...s.transferTargets, id] } : s));
     this.write({ ...this.state, sites: [...updated, site] });
     return { site, token };
   }
@@ -544,7 +548,7 @@ export class SettingsStore {
   }
 
   setKey(provider, value) {
-    if (![...KEY_PROVIDERS, 'claude', 'copilot'].includes(provider)) throw new StoreError('invalid_provider');
+    if (![...KEY_PROVIDERS, 'claude', 'copilot', 'muse'].includes(provider)) throw new StoreError('invalid_provider');
     const key = value === null ? '' : String(value).trim();
     if (key && (key.length < 20 || key.length > 2000 || /\s/.test(key))) throw new StoreError('invalid_api_key');
     this.write({ ...this.state, sites: this.state.sites ?? this.sites(), keys: { ...this.state.keys, [provider]: key } });

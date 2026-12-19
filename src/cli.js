@@ -1,12 +1,12 @@
 // Subscription-backed models: runs the installed Claude Code / Codex CLI that is logged in on this server.
 // The CLIs hold the login (Claude token or Codex auth.json under DATA_DIR/home); no API key is involved.
 import { spawn, execFile } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { timeoutMs } from './master.js';
 import { limitInfo } from './reset-time.js';
 
-export const CLI_PROVIDERS = Object.freeze({ 'claude-cli': 'claude', 'codex-cli': 'codex', 'antigravity-cli': 'agy', 'copilot-cli': 'copilot' });
+export const CLI_PROVIDERS = Object.freeze({ 'claude-cli': 'claude', 'codex-cli': 'codex', 'antigravity-cli': 'agy', 'copilot-cli': 'copilot', 'muse-cli': 'muse' });
 export const isCliProvider = (provider) => Object.hasOwn(CLI_PROVIDERS, provider);
 
 export class CliError extends Error {
@@ -25,8 +25,23 @@ function cliEnv(config, binary) {
   };
   if (binary === 'claude' && config.claudeOauthToken) env.CLAUDE_CODE_OAUTH_TOKEN = config.claudeOauthToken;
   if (binary === 'copilot' && config.copilotToken) env.COPILOT_GITHUB_TOKEN = config.copilotToken;
+  if (binary === 'muse') Object.assign(env, museEnv(config));
   return env;
 }
+
+/**
+ * Meta's Muse Code. It runs on a pay-as-you-go API key only: Meta allows its subscription login just inside its own apps,
+ * and that mode may train on the content. No web tools, no sharing, no self-update (the image is read-only).
+ */
+export const museEnv = (config) => ({
+  ...(config.museToken ? { META_API_KEY: config.museToken } : {}),
+  MUSE_NO_AUTO_UPDATE: '1', MUSE_ENABLE_WEB_TOOLS: '0', MUSE_SHELL_DROP_META_API_KEY: '1', MUSE_CONTRIBUTOR_MODE: '0'
+});
+/**
+ * Muse has no "no tools" switch. `untrusted` holds every shell command for an approval nobody gives, its network is closed
+ * and the steps are few, so a run can only answer (a held command ends at the time limit). Never --yolo or --disable-sandbox.
+ */
+export const MUSE_ARGS = Object.freeze(['exec', '--no-session-log', '--approval-mode', 'untrusted', '--sandbox-network', 'restricted', '--contributor-mode', 'off', '--max-model-steps', '4']);
 
 const AGY_TOKEN_FILE = 'jetski-standalone-oauth-token';
 
@@ -34,6 +49,7 @@ export function cliLoggedIn(config, binary) {
   const home = cliHome(config);
   if (binary === 'claude') return Boolean(config.claudeOauthToken) || existsSync(join(home, '.claude', '.credentials.json'));
   if (binary === 'copilot') return Boolean(config.copilotToken); // signed in with a GitHub token (Copilot Requests permission)
+  if (binary === 'muse') return Boolean(config.museToken);
   if (binary === 'agy') return existsSync(join(home, '.gemini', AGY_TOKEN_FILE)); // the saved sign-in (a pod has no OS keyring to hold it)
   return existsSync(join(home, '.codex', 'auth.json'));
 }
@@ -124,7 +140,7 @@ function acquireSlot(config) {
 export function cliFailureCode(stderr) {
   const t = String(stderr || '');
   if (/refresh token was already used|token_expired|authentication token is expired|not logged in|please (log|sign) in again|401 unauthorized|invalid[_ ]api[_ ]key|OAuth token has expired/i.test(t)) return 'cli_login_expired';
-  if (/usage limit|rate limit|quota|too many requests|429|credit balance is too low|out of credits|spend cap|hit your [\w\s-]{0,24}limit/i.test(t)) return 'cli_usage_limit';
+  if (/usage limit|rate[ _]limit|payment required|quota|too many requests|429|credit balance is too low|out of credits|spend cap|hit your [\w\s-]{0,24}limit/i.test(t)) return 'cli_usage_limit';
   return 'cli_failed';
 }
 
@@ -141,7 +157,7 @@ export async function runCli(site, messages, config, { spawnFn = spawn, debug = 
   if (!binary) throw new CliError('unknown_cli', 400);
   const model = site.model && !/^SET_SUPPORTED/.test(site.model) ? site.model : '';
   const system = site.systemPrompt || '';
-  let args; let prompt;
+  let args; let prompt; let cwd;
   if (binary === 'claude') {
     // No tools at all: the model can only answer, never read files or run commands.
     args = ['-p', '--output-format', 'text', '--tools', '', '--no-session-persistence'];
@@ -161,6 +177,10 @@ export async function runCli(site, messages, config, { spawnFn = spawn, debug = 
     if (model) args.push('--model', model);
     prompt = buildPrompt(site.assistant ? system : withRole(system), messages, Boolean(site.assistant));
     args.push('-p', prompt);
+  } else if (binary === 'muse') {
+    args = [...MUSE_ARGS];
+    if (model) args.push('--model', model);
+    prompt = buildPrompt(site.assistant ? system : withRole(system), messages, Boolean(site.assistant));
   } else {
     args = ['exec', '--ephemeral', '--sandbox', 'read-only', '--skip-git-repo-check'];
     if (model) args.push('-m', model);
@@ -172,9 +192,19 @@ export async function runCli(site, messages, config, { spawnFn = spawn, debug = 
     const remaining = (config.requestLeftMs ?? Infinity) - (Date.now() - queuedAt);
     if (remaining <= 0) throw new CliError('cli_queue_timeout', 503);
     const duration = timeoutMs(config, site.provider, model, config.agentTimeoutMs);
-    return await invokeCli(site, binary, args, prompt, config, spawnFn, debug, model,
+    if (binary === 'muse') {
+      // The prompt goes in by file (too long for an argument, and arguments are visible to other processes). Each run has
+      // its own folder, so it sees no other run's text.
+      try {
+        cwd = mkdtempSync(join(config.agentWorkspace, 'muse-'));
+        writeFileSync(join(cwd, 'prompt.txt'), prompt, { mode: 0o600 });
+      } catch { throw new CliError('storage_unavailable', 503); }
+      args.push('--prompt-file', join(cwd, 'prompt.txt'));
+    }
+    return await invokeCli(site, binary, args, prompt, cwd ? { ...config, agentWorkspace: cwd } : config, spawnFn, debug, model,
       Math.min(remaining, duration));
   } finally {
+    if (cwd) rmSync(cwd, { recursive: true, force: true }); // our own temporary copy of the prompt
     releaseSlot();
   }
 }
@@ -206,7 +236,7 @@ function invokeCli(site, binary, args, prompt, config, spawnFn, debug, model, du
       finish(resolve, { text: stdout.trim(), provider: site.provider, model: model || `${binary} default`, usage: null });
     });
     child.stdin?.on('error', () => { /* process exited early; close handler reports it */ });
-    child.stdin?.end(binary === 'agy' || binary === 'copilot' ? undefined : prompt);
+    child.stdin?.end(['agy', 'copilot', 'muse'].includes(binary) ? undefined : prompt);
   });
 }
 
@@ -225,6 +255,15 @@ export async function cliModels(config, provider) {
         if (err) return resolve([]);
         resolve([...new Set(String(out).split(/\r?\n/).map((l) => l.trim().split(/\s+/)[0]).filter((s) => /^[A-Za-z0-9][A-Za-z0-9._:/-]{1,100}$/.test(s) && /[a-z]/.test(s) && /\d|-/.test(s)))].slice(0, 60));
       });
+    });
+    if (ids.length) modelCache.set(provider, { at: Date.now(), ids });
+    return ids;
+  }
+  if (provider === 'muse-cli') {
+    const hit = modelCache.get(provider);
+    if (hit && Date.now() - hit.at < 600_000) return hit.ids;
+    const ids = await new Promise((resolve) => {
+      execFile('muse', ['exec', '--list-models'], { timeout: 15000, maxBuffer: 1_000_000, shell: false, env: cliEnv(config, 'muse') }, (err, out) => resolve(err ? [] : [...new Set(String(out).split(/\r?\n/).map((l) => l.trim().split(/\s+/)[0]).filter((s) => /^muse-[A-Za-z0-9.-]{1,80}$/.test(s)))]));
     });
     if (ids.length) modelCache.set(provider, { at: Date.now(), ids });
     return ids;
@@ -258,13 +297,14 @@ function versionOf(binary) {
 /** Installed versions and login state for the admin screen (versions cached for a minute). */
 export async function cliStatus(config) {
   if (!cache.value || Date.now() - cache.at > 60_000) {
-    const [claude, codex, agy, copilot] = await Promise.all([versionOf('claude'), versionOf('codex'), versionOf('agy'), versionOf('copilot')]);
-    cache.value = { claude, codex, agy, copilot }; cache.at = Date.now();
+    const [claude, codex, agy, copilot, muse] = await Promise.all([versionOf('claude'), versionOf('codex'), versionOf('agy'), versionOf('copilot'), versionOf('muse')]);
+    cache.value = { claude, codex, agy, copilot, muse }; cache.at = Date.now();
   }
   return {
     claude: { version: cache.value.claude, loggedIn: cliLoggedIn(config, 'claude'), tokenSet: Boolean(config.claudeOauthToken) },
     codex: { version: cache.value.codex, loggedIn: cliLoggedIn(config, 'codex') },
     antigravity: { version: cache.value.agy, loggedIn: cliLoggedIn(config, 'agy') },
-    copilot: { version: cache.value.copilot, loggedIn: cliLoggedIn(config, 'copilot'), tokenSet: Boolean(config.copilotToken) }
+    copilot: { version: cache.value.copilot, loggedIn: cliLoggedIn(config, 'copilot'), tokenSet: Boolean(config.copilotToken) },
+    muse: { version: cache.value.muse, loggedIn: cliLoggedIn(config, 'muse'), tokenSet: Boolean(config.museToken) }
   };
 }

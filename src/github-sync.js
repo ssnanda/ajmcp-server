@@ -336,7 +336,7 @@ export class GitHubSync {
         if (!/^[a-z0-9][a-z0-9-_]{1,63}$/.test(id) || !files[`${id}-assistant.json`]) { result.unknown.push(id); continue; }
         try {
           const meta = parsePackage({ [`${id}-assistant.json`]: Buffer.from(String((await this.api('GET', `/git/blobs/${files[`${id}-assistant.json`]}`)).content || ''), 'base64').toString('utf8') });
-          ({ site } = this.store.addSite({ id, transferTargets: meta.fields.transferTargets || [], leadCapture: meta.fields.leadCapture ?? true }));
+          ({ site } = this.store.addSite({ id, transferTargets: meta.fields.transferTargets || [], leadCapture: meta.fields.leadCapture ?? true, internal: meta.fields.internal === true }));
           result.created.push(id);
         } catch (error) { result.rejected.push({ id, error: `create_failed: ${String(error.code || error.message)}` }); continue; }
       }
@@ -396,7 +396,7 @@ export class GitHubSync {
   }
 }
 
-const EDITABLE = ['name', 'assistantVersion', 'systemPrompt', 'routeLabel', 'leadCapture', 'leadInstructions', 'fallback', 'strict', 'transferTargets', 'tests'];
+const EDITABLE = ['name', 'assistantVersion', 'systemPrompt', 'routeLabel', 'leadCapture', 'leadInstructions', 'fallback', 'strict', 'internal', 'transferTargets', 'tests'];
 function pickFields(fields) { return Object.fromEntries(EDITABLE.filter((k) => fields[k] !== undefined).map((k) => [k, fields[k]])); }
 
 export const newWebhookSecret = () => randomBytes(24).toString('hex');

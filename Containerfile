@@ -17,12 +17,16 @@ ARG FREEBUFF_VERSION=0.2.38
 # Google Antigravity CLI (agy). Installed by default; opt out with --build-arg INSTALL_ANTIGRAVITY=false. Google ships it only through an installer script that
 # self-updates, so unlike Codex and Claude it cannot be pinned to a version here.
 ARG INSTALL_ANTIGRAVITY=true
+# Meta Muse Code CLI (about 500 MB, checksum verified by Meta's installer, newest stable version). Opt out with
+# --build-arg INSTALL_MUSE=false. A failed download only leaves Muse out: it never stops a release.
+ARG INSTALL_MUSE=true
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3000 \
     HOME=/tmp/ajmcp \
     AGENT_WORKSPACE=/workspace \
-    DISABLE_AUTOUPDATER=1
+    DISABLE_AUTOUPDATER=1 \
+    MUSE_NO_AUTO_UPDATE=1
 
 RUN apt-get update \
     && apt-get install --no-install-recommends -y ca-certificates git curl openssh-client \
@@ -36,6 +40,15 @@ RUN if [ "$INSTALL_ANTIGRAVITY" = "true" ]; then \
       && bash /tmp/install-antigravity.sh \
       && test -x "$HOME/.local/bin/agy" \
       && install -m 0755 "$HOME/.local/bin/agy" /usr/local/bin/agy ; \
+    fi
+
+# The launcher runs the real binary stored next to it, so both stay in /opt/muse and only a link goes on the PATH.
+RUN if [ "$INSTALL_MUSE" = "true" ]; then \
+      { curl --fail --silent --show-error --location --retry 4 --retry-delay 3 --connect-timeout 20 --max-time 60 \
+          --output /tmp/install-muse.sh https://dev.meta.ai/install.sh \
+        && MUSE_INSTALL_DIR=/opt/muse MUSE_NO_MODIFY_PATH=1 MUSE_LOGIN=0 timeout 240 bash /tmp/install-muse.sh \
+        && ln -s /opt/muse/muse /usr/local/bin/muse ; } \
+      || { echo "WARNING: Muse CLI was not installed" >&2 ; rm -rf /opt/muse ; } ; \
     fi
 
 WORKDIR /app

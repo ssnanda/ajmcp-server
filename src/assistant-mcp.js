@@ -32,7 +32,7 @@ export function connectionTokenFrom(req, path) {
   return path.startsWith('/assistants/mcp/') && !segment.includes('/') ? segment : '';
 }
 
-const EDITABLE = ['name', 'assistantVersion', 'systemPrompt', 'routeLabel', 'leadCapture', 'leadInstructions', 'fallback', 'strict', 'transferTargets', 'tests'];
+const EDITABLE = ['name', 'assistantVersion', 'systemPrompt', 'routeLabel', 'leadCapture', 'leadInstructions', 'fallback', 'strict', 'internal', 'transferTargets', 'tests'];
 const pick = (input) => Object.fromEntries(EDITABLE.filter((k) => input[k] !== undefined).map((k) => [k, input[k]]));
 const text = (value) => ({ content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] });
 const fail = (code) => ({ isError: true, content: [{ type: 'text', text: String(code) }] });
@@ -41,7 +41,7 @@ function summary(site) {
   const manual = site.knowledge.filter((d) => d.source !== 'website');
   return {
     id: site.id, disabled: site.disabled, provider: site.provider, model: site.model || '',
-    routeLabel: site.routeLabel, leadCapture: site.leadCapture, transferTargets: site.transferTargets,
+    routeLabel: site.routeLabel, internal: site.internal, leadCapture: site.leadCapture, transferTargets: site.transferTargets,
     tests: site.tests.length, manualDocs: manual.length, websiteDocs: site.knowledge.length - manual.length,
     knowledgeChars: site.knowledge.reduce((n, d) => n + d.text.length, 0)
   };
@@ -130,7 +130,7 @@ export async function handleAssistantMcp(req, res, { store, config, limiter, con
     inputSchema: z.object({
       id,
       name: z.string().max(80).optional(), assistantVersion: z.string().regex(/^\d{1,4}\.\d{1,4}\.\d{1,6}$/).optional().describe('This assistant\'s release, e.g. 0.0.2 (bump on every change)'), systemPrompt: z.string().optional(), routeLabel: z.string().optional(), leadCapture: z.boolean().optional(),
-      leadInstructions: z.string().optional(), fallback: z.string().optional(), strict: z.boolean().optional(),
+      leadInstructions: z.string().optional(), fallback: z.string().optional(), strict: z.boolean().optional(), internal: z.boolean().optional(),
       transferTargets: z.array(z.string()).optional(),
       tests: z.array(z.object({ question: z.string(), expected: z.string().optional() })).optional()
     })

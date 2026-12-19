@@ -1,7 +1,7 @@
 // AJMCP assistant package: the plain-text files an assistant is made of, as ChatGPT writes them
 // (see assistants/chatgpt-project-instructions.txt, kept locally) and as export produces them.
 //
-//   <id>-assistant.json                      {"format":"ajmcp-assistant","version":1,"id","name","assistantVersion"?,"leadCapture","strict","transferTargets"?}
+//   <id>-assistant.json                      {"format":"ajmcp-assistant","version":1,"id","name","assistantVersion"?,"leadCapture","strict","internal"?,"transferTargets"?}
 //   <id>-01-ai-behavior-instructions.txt     systemPrompt
 //   <id>-02-ai-behavior-what-it-handles.txt  routeLabel (one line)
 //   <id>-03-leads-instructions.txt           leadInstructions
@@ -45,6 +45,7 @@ export function siteToPackage(site, name = '') {
   const id = site.id;
   const files = {};
   const meta = { format: PACKAGE_FORMAT, version: PACKAGE_VERSION, id, name: name || site.name || id, leadCapture: Boolean(site.leadCapture), strict: site.strict !== false };
+  if (site.internal) meta.internal = true;   // back-office tasks only, never customers
   if (site.assistantVersion) meta.assistantVersion = site.assistantVersion;
   if (Array.isArray(site.transferTargets) && site.transferTargets.length) meta.transferTargets = [...site.transferTargets];
   files[`${id}-assistant.json`] = JSON.stringify(meta, null, 2) + '\n';
@@ -96,6 +97,8 @@ export function parsePackage(files) {
     else if (meta.assistantVersion !== undefined) out.warnings.push('assistantVersion must look like 0.0.1, ignored');
     if (typeof meta.leadCapture === 'boolean') out.fields.leadCapture = meta.leadCapture;
     if (typeof meta.strict === 'boolean') out.fields.strict = meta.strict;
+    if (typeof meta.internal === 'boolean') out.fields.internal = meta.internal;
+    else if (meta.internal !== undefined) out.warnings.push('internal must be true or false, ignored');
     if (Array.isArray(meta.transferTargets)) out.fields.transferTargets = meta.transferTargets.map(String);
     for (const forbidden of ['provider', 'model', 'token', 'tokens', 'apiKey', 'keys']) {
       if (forbidden in meta) out.warnings.push(`assistant.json "${forbidden}" ignored (packages never set it)`);
