@@ -8,6 +8,7 @@ import { CliError, cliStatus, cliModels, isCliProvider, runCli, saveCodexAuth, s
 import { masterOf, applyMaster, MASTER_LABELS, MASTER_PROVIDERS, PROVIDER_OF } from './master.js';
 import { createNvidia, NVIDIA_BASE } from './nvidia.js';
 import { nvidiaUsage } from './nvidia-usage.js';
+import { agyUsage } from './agy-usage.js';
 import { clearHealth, healthView, isReady, noteFailure, openHealth } from './fallback.js';
 import { generateReply, listNvidiaModels, listOllamaModels, ProviderError, InputError } from './provider.js';
 import { APP_VERSION } from './version.js';
@@ -218,7 +219,7 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
   const masterView = () => {
     const m = masterOf(config);
     return {
-      provider: m.provider, models: m.models, fallback: m.fallback, health: healthView(),
+      provider: m.provider, models: m.models, fallback: m.fallback, health: healthView(Date.now(), m.models),
       ready: Object.fromEntries(MASTER_PROVIDERS.map((p) => [p, isReady(PROVIDER_OF[p], config, m.models[p])])), label: m.provider ? MASTER_LABELS[m.provider] : '',
       sites: store.sites().map((s) => { const eff = applyMaster(s, config); return { id: s.id, own: s.provider, running: eff.provider, model: eff.model || '' }; })
     };
@@ -415,6 +416,9 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
     if (method === 'GET' && path === '/admin/api/models') {
       const provider = new URL(req.url, 'http://localhost').searchParams.get('provider') || '';
       return send(res, 200, { models: await listModels(provider) });
+    }
+    if (method === 'GET' && path === '/admin/api/usage') {
+      return send(res, 200, { antigravity: await agyUsage(config, { force: new URL(req.url, 'http://localhost').searchParams.get('refresh') === '1' }) });
     }
     if (method === 'GET' && path === '/admin/api/nvidia') return send(res, 200, nvidiaView());
     if (method === 'GET' && path === '/admin/api/nvidia/models') {

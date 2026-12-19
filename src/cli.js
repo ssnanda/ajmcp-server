@@ -16,7 +16,7 @@ export class CliError extends Error {
 
 export const cliHome = (config) => config.dataDir ? join(config.dataDir, 'home') : (process.env.HOME || '/tmp');
 
-function cliEnv(config, binary) {
+export function cliEnv(config, binary) {
   // Explicit allowlist. API keys are deliberately left out so the CLIs use the subscription login,
   // and so SITES_JSON, ADMIN_TOKEN, provider keys etc. are never visible to a model-driven tool.
   const env = {

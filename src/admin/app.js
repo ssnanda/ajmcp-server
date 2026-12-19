@@ -3,6 +3,7 @@ const app = document.getElementById('app');
 let state = null;
 let cli = null;             // installed CLI versions + login state
 let freebuff = null;        // interactive-only CLI status
+let usage = { at: 0, antigravity: null }; // what is left of the subscriptions that report it
 let toolVersions = null;    // pinned / installed / npm latest
 const PROVIDERS = [['anthropic', 'Anthropic API'], ['openai', 'OpenAI API'], ['nvidia', 'NVIDIA NIM'], ['ollama', 'Remote Ollama'], ['claude-cli', 'Claude subscription (CLI)'], ['codex-cli', 'ChatGPT subscription (Codex CLI)'], ['antigravity-cli', 'Google Antigravity (CLI)'], ['copilot-cli', 'GitHub Copilot (CLI)'], ['muse-cli', 'Meta Muse (CLI)']];
 const MASTER_CHOICES = [['', 'Per assistant'], ['claude', 'Claude'], ['codex', 'Codex'], ['antigravity', 'Antigravity'], ['copilot', 'Copilot'], ['muse', 'Muse'], ['nvidia', 'NVIDIA'], ['ollama', 'Ollama']];
@@ -56,8 +57,42 @@ async function refresh() {
   state = await api('/state');
   try { cli = await api('/cli'); } catch { cli = null; }
   try { freebuff = await api('/freebuff'); } catch { freebuff = null; }
+  loadUsage();
   // The server re-checks npm daily; loading it here lets the Settings menu flag updates on every page.
   if (!toolVersions) api('/tool-versions').then((data) => { toolVersions = data; if (state) render(); }).catch(() => {});
+}
+
+function loadUsage(force = false) {
+  if (!force && Date.now() - usage.at < 300_000) return Promise.resolve();
+  if (!(cli && cli.antigravity && cli.antigravity.loggedIn)) return Promise.resolve();
+  usage.at = Date.now();
+  return api('/usage' + (force ? '?refresh=1' : '')).then((data) => {
+    usage.antigravity = data.antigravity;
+    // Not while a field is being filled in: a redraw would drop what was typed.
+    if (state && (force || !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || ''))) render();
+  }).catch(() => {});
+}
+const limitName = (w) => ({ weekly: 'Week', '5h': '5 hours' }[w] || w);
+const shortTime = (ms) => new Date(ms).toLocaleString([], { ...(new Date(ms).toDateString() === new Date().toDateString() ? {} : { month: 'short', day: 'numeric' }), hour: 'numeric', minute: '2-digit' });
+const leftPill = (left, text, title) => h('span', { class: 'pill ' + (left >= 20 ? 'on' : left > 0 ? 'off' : 'bad'), title }, text);
+
+/** Antigravity's tightest limit for the model it is set to (Claude/GPT and Gemini are counted apart). */
+function agyLeft(model) {
+  const pool = /^(claude|gpt)/i.test(model || '') ? 'claude' : '';
+  const g = usage.antigravity && usage.antigravity.groups.find((x) => x.pool === pool);
+  if (!g) return null;
+  const left = Math.min(...g.limits.map((l) => l.left));
+  return leftPill(left, `${left}% left`, g.name + ': ' + g.limits.map((l) => `${limitName(l.window)} ${l.left}%`).join(' · '));
+}
+
+function agyUsageBox() {
+  const u = usage.antigravity;
+  return h('div', { class: 'sub' },
+    h('h3', null, 'Usage left'),
+    u ? u.groups.map((g) => h('div', { class: 'uselimit' }, h('strong', null, g.name),
+      g.limits.map((l) => h('span', { class: 'meta' }, leftPill(l.left, `${limitName(l.window)} ${l.left}%`), l.resetAt ? ` resets ${shortTime(l.resetAt)}` : '')))) : h('div', { class: 'meta' }, 'Not available'),
+    h('div', { class: 'actions mt' }, h('button', { type: 'button', onclick: () => loadUsage(true) }, 'Refresh'),
+      u ? h('span', { class: 'meta' }, 'as of ' + shortTime(u.at)) : null));
 }
 
 const updateCount = () => Object.values(toolVersions && toolVersions.tools || {}).filter((x) => x.updateAvailable).length;
@@ -545,7 +580,24 @@ function fallbackRow(m) {
       return h('span', { class: 'pill bad', title: `Skipped until ${until.toLocaleString()}. A passed test in AI Providers ends this sooner.` },
         bad.code === 'cli_usage_limit' ? `out of usage · back ${back}` : words(bad.code));
     }
-    return m.ready && !m.ready[key] ? h('span', { class: 'pill off', title: 'Skipped until it is set up in AI Providers' }, 'not set up') : null;
+    return m.ready && !m.ready[key] ? h('span', { class: 'pill off', title: 'Skipped until it is set up in AI Providers' }, 'not set up') : key === 'antigravity' ? agyLeft(m.models.antigravity) : null;
+  };
+  // Model of a fallback step; the main AI's model has its own field above. The list loads on first focus.
+  const modelBox = (key) => {
+    const provider = MASTER_PROVIDER[key];
+    const list = h('datalist', { id: 'fbmodels-' + key });
+    const pick = h('input', { class: 'fbmodel', list: 'fbmodels-' + key, placeholder: 'default model', 'aria-label': `${name(key)} model`, title: m.models[key] || 'Default model', value: m.models[key] || '' });
+    const fill = () => list.replaceChildren(...(models[provider] || []).map((id) => modelOption(provider, id)));
+    fill();
+    pick.addEventListener('focus', async () => {
+      if (models[provider] && models[provider].length) return;
+      try { models[provider] = await modelIds(provider); fill(); } catch { /* a model id can still be typed */ }
+    });
+    pick.addEventListener('change', () => {
+      const value = pick.value.trim();
+      if (value !== (m.models[key] || '')) run(async () => { state.master = await api('/master', 'PUT', { provider: m.provider, models: { ...m.models, [key]: value } }); await refresh(); }, `${name(key)} model saved`);
+    });
+    return [pick, list];
   };
   const icon = (label, title, onclick, disabled) => h('button', { type: 'button', class: 'fbtn', title, 'aria-label': title, onclick, disabled: disabled || null }, label);
   const rest = MASTER_CHOICES.filter(([k]) => k && k !== m.provider && !order.includes(k));
@@ -553,7 +605,7 @@ function fallbackRow(m) {
   add.addEventListener('change', () => { if (add.value) save([...order, add.value]); });
   return h('div', { class: 'fborder' }, h('span', { class: 'meta' }, 'Fallback order'),
     h('span', { class: 'fbstep main' }, h('b', null, '1'), m.provider ? name(m.provider) : "Assistant's own", m.provider ? status(m.provider) : null),
-    order.map((key, i) => h('span', { class: 'fbstep' }, h('b', null, String(i + 2)), name(key), status(key),
+    order.map((key, i) => h('span', { class: 'fbstep' }, h('b', null, String(i + 2)), name(key), modelBox(key), status(key),
       icon('←', `Move ${name(key)} earlier`, () => move(i, -1), i === 0),
       icon('→', `Move ${name(key)} later`, () => move(i, 1), i === order.length - 1),
       icon('×', `Remove ${name(key)}`, () => save(order.filter((k) => k !== key))))),
@@ -672,7 +724,8 @@ function vendorBody(key) {
       ['In Terminal on your Mac, log in to OpenShift:', 'oc login'],
       ['Start the login inside the AJMCP pod:', POD + 'agy'],
       ['Complete the Google sign-in in the browser and paste the code back into Terminal.'],
-      ['Click Test below.']], 'agyAuth', 'Paste the oauth token file instead (a Mac copy is usually stale)'))];
+      ['Click Test below.']], 'agyAuth', 'Paste the oauth token file instead (a Mac copy is usually stale)'),
+    agyUsageBox())];
   if (key === 'copilot') return [h('div', { class: 'grid2' },
     cliRow('copilot', 'GitHub Copilot', [
       ['On GitHub: Settings → Developer settings → Personal access tokens → Fine-grained tokens → create one with the Copilot Requests permission.'],

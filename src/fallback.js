@@ -19,9 +19,11 @@ const LONG_RESERVE_MS = 60_000;
 const MINUTE = 60_000;
 // Out of credit or logged out does not fix itself within seconds; anything else may be a one-off.
 const LONG = new Set(['cli_usage_limit', 'cli_login_expired', 'provider_out_of_credit', 'provider_auth_failed', 'provider_not_configured', 'cli_unavailable']);
-const health = new Map(); // "provider|model", or "provider|*" when the whole subscription is used up -> { provider, code, at, until }
+const health = new Map(); // "provider|model", or "provider|*" (Antigravity's Claude/GPT allowance: "|*claude") when all of it is used up -> { provider, code, at, until }
 const keyOf = (site) => `${site.provider}|${site.model || ''}`;
-const wholeKey = (site) => `${site.provider}|*`;
+/** Google counts Claude and GPT models apart from Gemini: one being used up does not stop the other. '' = the provider's only (or Gemini) allowance. */
+export const poolOf = (provider, model = '') => (provider === 'antigravity-cli' && /^\*?(claude|gpt)/i.test(model) ? 'claude' : '');
+const wholeKey = (site) => `${site.provider}|*${poolOf(site.provider, site.model)}`;
 /** The entry that keeps this AI out the longest. */
 const entryOf = (site) => [health.get(keyOf(site)), health.get(wholeKey(site))].filter(Boolean).sort((a, b) => b.until - a.until)[0];
 
@@ -73,11 +75,12 @@ export function clearHealth(provider = '') {
 }
 const cooling = (site, now) => (entryOf(site)?.until || 0) > now;
 
-/** Failure per master choice ('claude', 'codex' ...) that keeps it skipped the longest, for the admin screen. */
-export function healthView(now = Date.now()) {
+/** Failure per master choice ('claude', 'codex' ...) that keeps it skipped the longest, for the admin screen. `models`: the master's model per choice. */
+export function healthView(now = Date.now(), models = {}) {
   const out = {};
-  for (const h of health.values()) {
+  for (const [key, h] of health) {
     const name = MASTER_PROVIDERS.find((p) => PROVIDER_OF[p] === h.provider);
+    if (name && poolOf(h.provider, key.slice(h.provider.length + 1)) !== poolOf(h.provider, models[name] || '')) continue; // the other allowance
     if (name && h.until > now && !(out[name]?.until > h.until)) out[name] = { code: h.code, at: h.at, until: h.until };
   }
   return out;
