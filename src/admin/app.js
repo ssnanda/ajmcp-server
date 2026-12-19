@@ -1260,7 +1260,7 @@ function activityContent() {
         (items.find((x) => x.visitor) || {}).visitor ? h('div', { class: 'meta', title: 'Customer' }, (items.find((x) => x.visitor)).visitor) : null),
       h('td', null, h('span', { class: 'pill ' + (e.running ? 'off' : bad ? 'bad' : 'on') }, e.running ? 'running…' : String(e.status))),
       h('td', null, took(e.ms)),
-      h('td', { class: 'x' }, e.error ? words(e.error) + (e.host ? ` (${e.host})` : '') : (e.parseError || (e.policyCount != null ? e.policyCount + (e.policyCount === 1 ? ' policy' : ' policies') : e.running ? '' : 'ok')), failed && !bad ? h('span', { class: 'meta' }, ` · ${failed} failed earlier`) : null,
+      h('td', { class: 'x' }, e.error ? words(e.error) + (e.host ? ` (${e.host})` : '') : (e.parseError || (e.policyCount != null ? e.policyCount + (e.policyCount === 1 ? ' policy' : ' policies') : e.running ? '' : 'ok')), bad && e.fallback ? h('div', { class: 'meta' }, words(e.fallback)) : null, failed && !bad ? h('span', { class: 'meta' }, ` · ${failed} failed earlier`) : null,
         e.purpose === 'insurance' && e.route === '/v1/assistant' ? h('button', { class: 'audit-toggle', onclick: () => insuranceDetail(e) }, 'Details') : null,
         withText ? h('button', { type: 'button', class: 'audit-toggle', onclick: () => { expanded ? openActivity.delete(key) : openActivity.add(key); paintRail(); } }, expanded ? 'Hide' : 'View conversation') : null,
         e.conversationKey ? sessionButtons(e.site, e.conversationKey) : null,

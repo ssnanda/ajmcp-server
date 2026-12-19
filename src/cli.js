@@ -93,9 +93,9 @@ function failure(text, detail) {
 let active = 0;
 const waiting = new Set();
 
-// Hand the slot directly to the oldest waiter, including after a spawn failure.
+// Hand the slot directly to the oldest waiter, including after a spawn failure. Long back-office jobs let others go first.
 function releaseSlot() {
-  const next = waiting.values().next().value;
+  const next = [...waiting].find((w) => !w.long) || waiting.values().next().value;
   if (!next) { active -= 1; return; }
   waiting.delete(next);
   next();
@@ -106,6 +106,7 @@ function acquireSlot(config) {
   if (waiting.size >= (config.maxConcurrent || 6)) throw new CliError('cli_queue_full', 503);
   return new Promise((resolve, reject) => {
     const ready = () => { clearTimeout(timer); resolve(); };
+    ready.long = Boolean(config.longMs);
     const timer = setTimeout(() => {
       waiting.delete(ready);
       reject(new CliError('cli_queue_timeout', 503));

@@ -10,6 +10,9 @@ The admin UI has a persistent **Settings → Roadmap** checklist. Checked state 
 4. [x] Check changed files and provide manual verification steps.
 5. [x] Compact timeout controls.
 
+6. [x] Same queueing for AadOS email reads (`email-review`); customers go ahead of long jobs, and wait up to 45 s when no fallback is set.
+7. [x] Activity names every AI that failed, not only the first.
+
 Runtime verification is pending. Check overlapping reads, local queue expiry, API fallback and JSON extraction.
 
 ## Insurance Activity

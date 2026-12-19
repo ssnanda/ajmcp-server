@@ -178,8 +178,27 @@ test('insurance waits for the shared CLI slot and releases it after a failed spa
   assert.equal(replies[2].text, 'ok');
 });
 
+test('without a fallback order a request waits longer for its only AI', async () => {
+  const base = setup();
+  const seen = [];
+  const call = async (s, c) => { seen.push([s.provider, c.queueWaitMs, c.maxCallMs]); return { text: 'ok' }; };
+  const only = { ...base, master: { ...base.master, fallback: [] } };
+  await withFallback(site, only, call, { now: () => 0 });
+  await withFallback(site, { ...only, longMs: 280_000 }, call, { now: () => 0 });
+  assert.deepEqual(seen, [['claude-cli', 45_000, undefined], ['claude-cli', 120_000, 280_000]]);
+  clearHealth();
+});
+
+test('long jobs wait longer for a CLI slot and leave time for the next AI', async () => {
+  const config = { ...setup(), longMs: 280_000, timeouts: { 'claude-cli': 500 } };
+  const seen = [];
+  await withFallback(site, config, async (s, c) => { seen.push([s.provider, c.maxCallMs, c.queueWaitMs, c.requestLeftMs]); return { text: 'ok' }; }, { now: () => 0 });
+  assert.deepEqual(seen, [['claude-cli', 220_000, 120_000, 280_000]]);
+  clearHealth();
+});
+
 test('insurance queue expiry bypasses other CLIs and preserves the API timeout', async () => {
-  const config = { ...setup(), insuranceRead: true, timeouts: { 'claude-cli': 500 } };
+  const config = { ...setup(), longMs: 580_000, timeouts: { 'claude-cli': 500 } };
   const seen = [];
   await assert.rejects(withFallback(site, config, failing({
     'claude-cli': 'cli_queue_timeout', nvidia: 'provider_timeout'

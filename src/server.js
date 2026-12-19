@@ -91,7 +91,7 @@ function requestPurpose(req, body) {
   return undefined;
 }
 /** Back-office AI work, not a customer talking: no spam filter, follow-up, routing, actions or chat transcript. */
-const INTERNAL_PURPOSES = new Set(['email-triage', 'bookkeeping', 'insurance', 'lead-outreach', 'lead-draft', 'internal']);
+const INTERNAL_PURPOSES = new Set(['email-triage', 'bookkeeping', 'insurance', 'lead-outreach', 'lead-draft', 'internal', 'email-review']);
 
 /** Short stable id for one chat, used only to group Activity rows. Never contains message text. */
 function conversationTag(conversationId, messages) {

@@ -11,6 +11,10 @@ export const TOTAL_MS = 95_000;
 /** Limit for an attempt that has another AI behind it, unless a timeout is set for that model or provider. */
 export const ATTEMPT_MS = 40_000;
 const MIN_ATTEMPT_MS = 8_000;
+/** Wait for a CLI slot when no other AI could answer instead. */
+const ONLY_AI_WAIT_MS = 45_000;
+/** Long jobs (config.longMs) keep this much for the next AI when one hangs. */
+const LONG_RESERVE_MS = 60_000;
 
 const MINUTE = 60_000;
 // Out of credit or logged out does not fix itself within seconds; anything else may be a one-off.
@@ -106,7 +110,7 @@ export async function withFallback(site, config, call, { now = Date.now } = {}) 
   const start = now();
   const chain = providerChain(site, config, start);
   const failed = [];
-  const total = config.insuranceRead ? 580_000 : TOTAL_MS;
+  const total = config.longMs || TOTAL_MS;
   let queueError;
   const skipped = chain[0].provider !== site.provider ? `${site.provider} (${entryOf(site)?.code || 'failed'}, skipped)` : '';
   const trail = () => [skipped, ...failed.map((f) => `${f.site.provider} (${f.error.code})`)].filter(Boolean).join(' → ');
@@ -120,10 +124,10 @@ export async function withFallback(site, config, call, { now = Date.now } = {}) 
     const limit = chain.length === 1 || (own && i === 0) ? undefined : last ? left : Math.min(own ? own * 1000 : ATTEMPT_MS, left);
     try {
       const limits = limit ? { ...config, maxCallMs: limit } : { ...config };
-      if (config.insuranceRead) limits.maxCallMs = Math.min(left, own ? own * 1000 : left);
+      if (config.longMs) limits.maxCallMs = Math.min(last ? left : Math.max(MIN_ATTEMPT_MS, left - LONG_RESERVE_MS), own ? own * 1000 : left);
       if (isCliProvider(candidate.provider)) {
-        limits.queueWaitMs = Math.max(0, Math.min(config.insuranceRead ? 120_000 : 15_000, left - MIN_ATTEMPT_MS));
-        if (config.insuranceRead || limit) limits.requestLeftMs = left;
+        limits.queueWaitMs = Math.max(0, Math.min(config.longMs ? 120_000 : chain.length === 1 ? ONLY_AI_WAIT_MS : 15_000, left - MIN_ATTEMPT_MS));
+        if (config.longMs || limit) limits.requestLeftMs = left;
       }
       const reply = await call(candidate, limits);
       noteSuccess(candidate);

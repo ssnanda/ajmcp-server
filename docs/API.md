@@ -73,10 +73,12 @@ system; the caller sends its registry with each message. Code: `src/actions.js`;
 
 ## Back-office work
 
-Requests with header `X-AJMCP-Purpose: bookkeeping | lead-outreach | lead-draft | internal` (or `purpose` in the body) are not
+Requests with header `X-AJMCP-Purpose: bookkeeping | lead-outreach | lead-draft | internal | email-review` (or `purpose` in the body) are not
 customer conversations: no filter, follow-up, actions or chat transcript. `/v1/assistant` with `task: true` uses a neutral
 role instead of the assistant's persona. Add `ownInstructions: true` for a dedicated back-office assistant (e.g. `insurance`):
 its own instructions and knowledge then follow the neutral role.
+
+`insurance` and `email-review` tasks may wait up to 120 s for a CLI slot (customers go first) and run up to 580 s and 280 s in total. Set the client timeout above that.
 
 ## Inactivity follow-ups (site token)
 
