@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { aiUsage, parseAgyUsage, parseClaudeUsage, parseCodexUsage } from '../src/ai-usage.js';
+import { aiUsage, openUsage, startUsageChecks, parseAgyUsage, parseClaudeUsage, parseCodexUsage } from '../src/ai-usage.js';
+import { oneEach } from '../src/cli.js';
 import { NvidiaUsage } from '../src/nvidia-usage.js';
 import { clearHealth, healthView, noteFailure, providerChain } from '../src/fallback.js';
 
@@ -31,7 +32,7 @@ test('is cached, and a failed read keeps the last numbers', async () => {
   assert.equal(first.groups.length, 2);
   await aiUsage({ dataDir }, 'antigravity', options);
   assert.equal(calls, 1);
-  time += 6 * 60_000; fail = true;
+  time += 11 * 60_000; fail = true;
   assert.equal(await aiUsage({ dataDir }, 'antigravity', options), first);
   assert.equal(calls, 2);
 });
@@ -75,4 +76,27 @@ test('NVIDIA calls are counted per model', async () => {
   assert.deepEqual(again.view().models.map((m) => [m.id, m.requests, m.limited, m.input]), [['a/one', 2, 0, 3], ['b/two', 1, 1, 0]]);
   assert.equal(usage.view().models[0].lastMinute, 2);
   assert.equal(usage.view().today.requests, 3);
+});
+
+test('the server checks by itself, only when due, and knows the numbers after a restart', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'ajmcp-agy-'));
+  mkdirSync(join(dataDir, 'home', '.gemini'), { recursive: true });
+  writeFileSync(join(dataDir, 'home', '.gemini', 'jetski-standalone-oauth-token'), 'x');
+  let calls = 0; let time = 5_000_000;
+  const options = { now: () => time, call: async () => { calls += 1; return report; } };
+  const checks = startUsageChecks({ dataDir }, options);
+  await checks.tick(); await checks.tick();
+  assert.equal(calls, 1); // Claude and Codex are not signed in here
+  time += 11 * 60_000; await checks.tick();
+  assert.equal(calls, 2);
+  checks.stop();
+  openUsage(dataDir);
+  assert.equal((await aiUsage({ dataDir }, 'antigravity', options)).at, time);
+  assert.equal(calls, 2);
+  openUsage('');
+});
+
+test('one Antigravity entry per model, at high effort', () => {
+  assert.deepEqual(oneEach(['gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-low', 'gemini-4-carbon-medium', 'gemini-4-carbon-high', 'gemini-pro-orchestrator', 'claude-opus-5-5-low', 'claude-opus-5-5-medium', 'claude-opus-5-5-high', 'gpt-x']),
+    ['gemini-4-neon-high', 'gemini-4-carbon-high', 'claude-opus-5-5-high', 'gpt-x']);
 });

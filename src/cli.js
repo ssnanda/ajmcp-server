@@ -244,6 +244,20 @@ function invokeCli(site, binary, args, prompt, config, spawnFn, debug, model, du
 const CLAUDE_MODELS = ['fable', 'opus', 'sonnet', 'haiku', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
 const modelCache = new Map();
 
+/**
+ * One entry per Antigravity model. `agy models` lists each one per effort (-low … -xhigh); only -high is offered, like
+ * Antigravity's own default. Its orchestrators plan coding work with helpers, so they are left out. Any id can still be typed.
+ */
+export function oneEach(ids) {
+  const effort = /-(low|medium|high|xhigh|max)$/;
+  const out = new Map();
+  for (const id of ids) {
+    const name = id.replace(effort, '');
+    if (!/orchestrator/.test(id) && (!out.has(name) || id === `${name}-high`)) out.set(name, id);
+  }
+  return [...out.values()];
+}
+
 /** Model ids for the site form. Codex reports its own catalog (`codex debug models`); Claude uses the list above. */
 export async function cliModels(config, provider) {
   if (provider === 'claude-cli') return CLAUDE_MODELS;
@@ -253,7 +267,7 @@ export async function cliModels(config, provider) {
     const ids = await new Promise((resolve) => {
       execFile('agy', ['models'], { timeout: 15000, maxBuffer: 1_000_000, shell: false, env: cliEnv(config, 'agy') }, (err, out) => {
         if (err) return resolve([]);
-        resolve([...new Set(String(out).split(/\r?\n/).map((l) => l.trim().split(/\s+/)[0]).filter((s) => /^[A-Za-z0-9][A-Za-z0-9._:/-]{1,100}$/.test(s) && /[a-z]/.test(s) && /\d|-/.test(s)))].slice(0, 60));
+        resolve(oneEach(String(out).split(/\r?\n/).map((l) => l.trim().split(/\s+/)[0]).filter((s) => /^[A-Za-z0-9][A-Za-z0-9._:/-]{1,100}$/.test(s) && /[a-z]/.test(s) && /\d|-/.test(s))).slice(0, 60));
       });
     });
     if (ids.length) modelCache.set(provider, { at: Date.now(), ids });

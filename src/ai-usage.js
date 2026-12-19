@@ -3,14 +3,17 @@
 //   antigravity  `agy -p /usage`: no cost. Gemini and "Claude and GPT" models have separate allowances (`pool`).
 //   codex        `codex app-server`, account/rateLimits/read: no cost.
 //   claude       a setup-token login may not ask for its limits (/usage stays empty), but every answer carries them, so one
-//                tiny Haiku question is sent; at most every 30 minutes, and only while the admin is open.
+//                tiny Haiku question is sent, once an hour.
 // Copilot, Muse, Freebuff, Ollama and the API keys report nothing that says what is left.
+// startUsageChecks() keeps the numbers fresh on its own; they survive a restart in DATA_DIR/ai-usage.json.
 import { spawn } from 'node:child_process';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { cliEnv, cliLoggedIn } from './cli.js';
 import { poolOf } from './fallback.js';
 
 const MINUTE = 60_000;
-const RETRY_MS = MINUTE;
+const RETRY_MS = 10 * MINUTE; // after a failed read; Refresh in the admin does not wait
 const READ_MS = 25_000; // below the 30 s of an OpenShift route
 
 const json = (text) => { try { return JSON.parse(text); } catch { return null; } };
@@ -78,8 +81,8 @@ function run(config, binary, args, { input, onLine } = {}) {
 }
 
 const READERS = {
-  antigravity: { binary: 'agy', keep: 5 * MINUTE, read: async (config, call) => parseAgyUsage(await call(config, 'agy', ['--output-format', 'json', '-p', '/usage'])) },
-  codex: { binary: 'codex', keep: 5 * MINUTE, read: async (config, call) => parseCodexUsage(await call(config, 'codex', ['app-server'], {
+  antigravity: { binary: 'agy', keep: 10 * MINUTE, read: async (config, call) => parseAgyUsage(await call(config, 'agy', ['--output-format', 'json', '-p', '/usage'])) },
+  codex: { binary: 'codex', keep: 10 * MINUTE, read: async (config, call) => parseCodexUsage(await call(config, 'codex', ['app-server'], {
     input: JSON.stringify({ id: 1, method: 'initialize', params: { clientInfo: { name: 'ajmcp', version: '1' } } }) + '\n',
     onLine: (line, write) => {
       const id = json(line)?.id;
@@ -87,13 +90,47 @@ const READERS = {
       return id === 2;
     }
   })) },
-  claude: { binary: 'claude', keep: 30 * MINUTE, read: async (config, call) => parseClaudeUsage(await call(config, 'claude',
+  claude: { binary: 'claude', keep: 60 * MINUTE, read: async (config, call) => parseClaudeUsage(await call(config, 'claude',
     ['-p', '--model', 'haiku', '--output-format', 'stream-json', '--verbose', '--tools', '', '--no-session-persistence', '--system-prompt', 'Reply with OK only.'], { input: 'OK' })) }
 };
 export const USAGE_PROVIDERS = Object.freeze(Object.keys(READERS));
 
 const cache = new Map(); // name -> { at, ok, value }
 const running = new Map();
+
+let file = ''; // '' = memory only
+/** Loads the numbers from before the restart. */
+export function openUsage(dataDir) {
+  cache.clear();
+  file = dataDir ? join(dataDir, 'ai-usage.json') : '';
+  if (!file) return;
+  try {
+    for (const [name, value] of Object.entries(JSON.parse(readFileSync(file, 'utf8')))) if (READERS[name] && value?.at > 0 && Array.isArray(value.groups)) cache.set(name, { at: value.at, ok: true, value });
+  } catch { /* nothing saved yet */ }
+}
+function save() {
+  if (!file) return;
+  try {
+    mkdirSync(join(file, '..'), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(Object.fromEntries([...cache].filter(([, hit]) => hit.value).map(([name, hit]) => [name, hit.value]))) + '\n', { mode: 0o600 });
+    renameSync(tmp, file);
+  } catch { /* still known in memory */ }
+}
+
+/** Reads every signed-in subscription when its numbers are due, one after the other. */
+export function startUsageChecks(config, { every = MINUTE, ...options } = {}) {
+  openUsage(config.dataDir);
+  let busy = false;
+  const tick = async () => {
+    if (busy) return;
+    busy = true;
+    try { for (const name of USAGE_PROVIDERS) await aiUsage(config, name, options); } finally { busy = false; }
+  };
+  const timer = setInterval(tick, every);
+  timer.unref();
+  return { tick, stop: () => clearInterval(timer) };
+}
 
 /** What is left for 'claude', 'codex' or 'antigravity'; null when unknown. A failed read keeps the last good numbers (with their own time). */
 export function aiUsage(config, name, { force = false, call = run, now = Date.now } = {}) {
@@ -105,6 +142,7 @@ export function aiUsage(config, name, { force = false, call = run, now = Date.no
   const job = reader.read(config, call).catch(() => null).then((parsed) => {
     const value = parsed ? { at: now(), ...parsed } : hit?.value || null;
     cache.set(name, { at: now(), ok: Boolean(parsed), value });
+    if (parsed) save();
     return value;
   }).finally(() => running.delete(name));
   running.set(name, job);
