@@ -118,6 +118,8 @@ details.add > div { padding: 0 12px 12px; }
 .nv-pick { display: grid; grid-template-columns: minmax(0, 1fr) 160px auto auto; gap: 8px; align-items: start; }
 .nv-error { color: var(--red); }
 @media (max-width: 720px) { .nv-pick { grid-template-columns: 1fr 1fr; } .nv-pick .combo { grid-column: 1 / -1; } }
+.mmodel { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+.mmodel input { flex: 0 1 320px; width: auto; min-width: 0; }
 .fborder { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
 .fborder select { width: auto; padding: 4px 8px; }
 .fbstep { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 10px; font-weight: 600; }

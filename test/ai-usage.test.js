@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { agyUsage, parseAgyUsage } from '../src/agy-usage.js';
+import { aiUsage, parseAgyUsage, parseClaudeUsage, parseCodexUsage } from '../src/ai-usage.js';
+import { NvidiaUsage } from '../src/nvidia-usage.js';
 import { clearHealth, healthView, noteFailure, providerChain } from '../src/fallback.js';
 
 const bucket = (window, remaining_fraction, reset_time) => ({ window, name: 'x', remaining_fraction, reset_time });
@@ -21,17 +22,17 @@ test('reads each allowance; unknown amounts are left out, never shown as 0', () 
 test('is cached, and a failed read keeps the last numbers', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'ajmcp-agy-'));
   let calls = 0; let fail = false; let time = 1_000_000;
-  const options = { now: () => time, exec: (file, args, opts, done) => { calls += 1; assert.equal(args.at(-1), '/usage'); done(fail ? new Error('x') : null, report); } };
-  assert.equal(await agyUsage({ dataDir }, options), null); // not signed in: not started
+  const options = { now: () => time, call: async (config, binary, args) => { calls += 1; assert.equal(args.at(-1), '/usage'); return fail ? '' : report; } };
+  assert.equal(await aiUsage({ dataDir }, 'antigravity', options), null); // not signed in: not started
   assert.equal(calls, 0);
   mkdirSync(join(dataDir, 'home', '.gemini'), { recursive: true });
   writeFileSync(join(dataDir, 'home', '.gemini', 'jetski-standalone-oauth-token'), 'x');
-  const first = await agyUsage({ dataDir }, options);
+  const first = await aiUsage({ dataDir }, 'antigravity', options);
   assert.equal(first.groups.length, 2);
-  await agyUsage({ dataDir }, options);
+  await aiUsage({ dataDir }, 'antigravity', options);
   assert.equal(calls, 1);
   time += 6 * 60_000; fail = true;
-  assert.equal(await agyUsage({ dataDir }, options), first);
+  assert.equal(await aiUsage({ dataDir }, 'antigravity', options), first);
   assert.equal(calls, 2);
 });
 
@@ -53,4 +54,25 @@ test('a used-up Gemini allowance does not stop Claude in Antigravity, and the ot
   assert.equal(first(sonnet), 'claude-cli'); // same allowance
   assert.equal(first(gemini), 'antigravity-cli');
   clearHealth();
+});
+
+test('reads Codex and Claude limits', () => {
+  const codex = [{ id: 1, result: {} }, { method: 'account/updated' }, { id: 2, result: { rateLimitsByLimitId: { codex: { limitName: null, primary: { usedPercent: 7, windowDurationMins: 300, resetsAt: 1797704959 }, secondary: { usedPercent: 41, windowDurationMins: 10080, resetsAt: 1798050563 } } } } }];
+  assert.deepEqual(parseCodexUsage(codex.map((m) => JSON.stringify(m)).join('\n')).groups[0].limits, [{ window: '5h', left: 93, resetAt: 1797704959000 }, { window: 'weekly', left: 59, resetAt: 1798050563000 }]);
+  const claude = { type: 'rate_limit_event', rate_limit_info: { rateLimitType: 'seven_day', utilization: 0.91, resetsAt: 5, unifiedWindows: { five_hour: { utilization: 0.5, resetsAt: 4 }, seven_day: { utilization: 0.91, resetsAt: 5 } } } };
+  assert.deepEqual(parseClaudeUsage('noise\n' + JSON.stringify(claude)).groups[0].limits, [{ window: '5h', left: 50, resetAt: 4000 }, { window: 'weekly', left: 9, resetAt: 5000 }]);
+  assert.equal(parseCodexUsage('{"id":2,"error":{}}'), null);
+  assert.equal(parseClaudeUsage(''), null);
+});
+
+test('NVIDIA calls are counted per model', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ajmcp-nv-'));
+  const usage = new NvidiaUsage(); usage.open(dir);
+  const reply = (status) => async () => ({ ok: status === 200, status, headers: new Headers() });
+  await usage.wrap(reply(200), 'a/one')('u'); await usage.wrap(reply(200), 'a/one')('u'); await usage.wrap(reply(429), 'b/two')('u');
+  usage.tokens({ prompt_tokens: 3 }, 'a/one'); usage.flush();
+  const again = new NvidiaUsage(); again.open(dir);
+  assert.deepEqual(again.view().models.map((m) => [m.id, m.requests, m.limited, m.input]), [['a/one', 2, 0, 3], ['b/two', 1, 1, 0]]);
+  assert.equal(usage.view().models[0].lastMinute, 2);
+  assert.equal(usage.view().today.requests, 3);
 });

@@ -145,11 +145,11 @@ async function callProvider(site, validated, config, fetchFn) {
   if (provider === 'nvidia') {
     if (!config.nvidiaApiKey) throw new ProviderError('provider_not_configured', 503);
     const history = site.systemPrompt ? [{ role: 'system', content: site.systemPrompt }, ...validated] : validated;
-    const data = await fetchModel(nvidiaUsage.wrap(fetchFn), 'https://integrate.api.nvidia.com/v1/chat/completions', {
+    const data = await fetchModel(nvidiaUsage.wrap(fetchFn, model), 'https://integrate.api.nvidia.com/v1/chat/completions', {
       method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${config.nvidiaApiKey}` },
       body: JSON.stringify({ model, messages: history, max_tokens: site.assistant ? 8000 : 1024, stream: false })
     }, timeoutMs(config, provider, model, config.providerTimeoutMs));
-    nvidiaUsage.tokens(data?.usage);
+    nvidiaUsage.tokens(data?.usage, model);
     const text = typeof data?.choices?.[0]?.message?.content === 'string' ? data.choices[0].message.content.trim() : '';
     if (!text) throw new ProviderError('provider_empty_reply');
     return { text, provider, model, usage: data.usage || null };

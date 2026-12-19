@@ -8,7 +8,7 @@ import { CliError, cliStatus, cliModels, isCliProvider, runCli, saveCodexAuth, s
 import { masterOf, applyMaster, MASTER_LABELS, MASTER_PROVIDERS, PROVIDER_OF } from './master.js';
 import { createNvidia, NVIDIA_BASE } from './nvidia.js';
 import { nvidiaUsage } from './nvidia-usage.js';
-import { agyUsage } from './agy-usage.js';
+import { aiUsage, USAGE_PROVIDERS } from './ai-usage.js';
 import { clearHealth, healthView, isReady, noteFailure, openHealth } from './fallback.js';
 import { generateReply, listNvidiaModels, listOllamaModels, ProviderError, InputError } from './provider.js';
 import { APP_VERSION } from './version.js';
@@ -418,7 +418,9 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
       return send(res, 200, { models: await listModels(provider) });
     }
     if (method === 'GET' && path === '/admin/api/usage') {
-      return send(res, 200, { antigravity: await agyUsage(config, { force: new URL(req.url, 'http://localhost').searchParams.get('refresh') === '1' }) });
+      const query = new URL(req.url, 'http://localhost').searchParams;
+      if (!USAGE_PROVIDERS.includes(query.get('provider'))) throw new AdminError('invalid_provider');
+      return send(res, 200, { usage: await aiUsage(config, query.get('provider'), { force: query.get('refresh') === '1' }) });
     }
     if (method === 'GET' && path === '/admin/api/nvidia') return send(res, 200, nvidiaView());
     if (method === 'GET' && path === '/admin/api/nvidia/models') {
