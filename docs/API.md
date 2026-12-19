@@ -75,7 +75,8 @@ system; the caller sends its registry with each message. Code: `src/actions.js`;
 
 Requests with header `X-AJMCP-Purpose: bookkeeping | lead-outreach | lead-draft | internal` (or `purpose` in the body) are not
 customer conversations: no filter, follow-up, actions or chat transcript. `/v1/assistant` with `task: true` uses a neutral
-role instead of the assistant's persona.
+role instead of the assistant's persona. Add `ownInstructions: true` for a dedicated back-office assistant (e.g. `insurance`):
+its own instructions and knowledge then follow the neutral role.
 
 ## Inactivity follow-ups (site token)
 

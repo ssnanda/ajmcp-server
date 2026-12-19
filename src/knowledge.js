@@ -43,6 +43,12 @@ function pick(docs, messages) {
   return chosen;
 }
 
+/** All of a small knowledge set as plain reference text (cut at the inline limit), without the customer-chat answer rules. */
+export function buildReference(docs) {
+  const text = (Array.isArray(docs) ? docs : []).map((d) => `## ${d.title}\n${d.text}`).join('\n\n').slice(0, LIMITS.inline);
+  return text ? `<reference_material>\n${text}\n</reference_material>` : '';
+}
+
 /** Returns { system } to send to the model, or { direct } when the answer is the fixed fallback (no model call). */
 export function buildSystemPrompt(site, messages) {
   const base = site.systemPrompt || '';

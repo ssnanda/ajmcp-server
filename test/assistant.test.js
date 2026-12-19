@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadConfig } from '../src/config.js';
-import { validateAssistantRequest, buildAssistantPrompt, parseAssistantOutput, runAssistantTurn } from '../src/assistant.js';
+import { validateAssistantRequest, buildAssistantPrompt, parseAssistantOutput, runAssistantTurn, TASK_ROLE } from '../src/assistant.js';
 
 const config = loadConfig({ SITES_JSON: JSON.stringify({ sites: [{ id: 'one', token: 'A'.repeat(64), provider: 'openai', model: 'm' }] }), OPENAI_API_KEY: 'sk-test-key-1234567890' });
 const tools = [{ name: 'list_posts', description: 'List posts', parameters: { type: 'object' } }, { name: 'create_draft', description: 'Create a draft', parameters: { type: 'object' } }];
@@ -40,4 +40,16 @@ test('a turn uses the assistant role, not the customer-chat persona, and returns
   assert.equal(JSON.stringify(seen[0]).includes('Visitor chat prompt'), false);
   assert.equal(JSON.stringify(seen[0]).includes('secret kb'), false);
   assert.equal(seen[0].max_output_tokens, 8000);
+});
+
+test('a task is neutral unless the caller asks for the assistant\'s own instructions', async () => {
+  const seen = [];
+  const fetchFn = async (url, opts) => { seen.push(JSON.parse(opts.body)); return { ok: true, json: async () => ({ output_text: '{"policies":[]}' }) }; };
+  const site = { id: 'one', provider: 'openai', model: 'm', systemPrompt: 'Parser rules', knowledge: [{ title: 'Formats', text: 'number patterns' }] };
+  const body = { task: true, messages: [{ role: 'user', content: 'Read this' }], tools: [] };
+  await runAssistantTurn(site, body, config, fetchFn);
+  assert.equal(seen[0].instructions, TASK_ROLE);
+  await runAssistantTurn(site, { ...body, ownInstructions: true }, config, fetchFn);
+  assert.ok(seen[1].instructions.startsWith(TASK_ROLE));
+  assert.match(seen[1].instructions, /Parser rules[\s\S]*## Formats\nnumber patterns/);
 });
