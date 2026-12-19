@@ -125,7 +125,7 @@ details.add > div { padding: 0 12px 12px; }
 .fbstep { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 10px; font-weight: 600; }
 .fbstep.main { border-color: var(--violet); }
 .fbstep b { color: var(--muted); }
-.fbstep .fbmodel { width: 170px; min-height: 28px; padding: 2px 6px; font-weight: 400; }
+.fbstep .fbmodel { width: 215px; min-height: 28px; padding: 2px 6px; font-weight: 400; }
 .uselimit { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin: 4px 0; }
 .fbtn { padding: 2px 7px; min-width: 0; line-height: 1.2; }
 .mrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .mrow input { min-width: 260px; }

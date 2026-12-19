@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cliEnv, cliLoggedIn } from './cli.js';
-import { poolOf } from './fallback.js';
+import { poolOf } from './master.js';
 
 const MINUTE = 60_000;
 const RETRY_MS = 10 * MINUTE; // after a failed read; Refresh in the admin does not wait

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -205,5 +205,33 @@ test('insurance queue expiry bypasses other CLIs and preserves the API timeout',
   }, seen), { now: () => 0 }), /provider_timeout/);
   assert.deepEqual(seen, [['claude-cli', 500000], ['nvidia', 580000]]);
   assert.equal(providerChain(site, config)[0].provider, 'claude-cli');
+  clearHealth();
+});
+
+test('Antigravity Claude and Antigravity Gemini can follow each other', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'ajmcp-agy-'));
+  mkdirSync(join(dataDir, 'home', '.gemini'), { recursive: true });
+  writeFileSync(join(dataDir, 'home', '.gemini', 'jetski-standalone-oauth-token'), '{}');
+  const config = { ...setup({ provider: 'antigravity', fallback: ['antigravity', 'gemini', 'nvidia'] }), dataDir };
+  const agy = { ...site, provider: 'antigravity-cli', model: 'claude-opus-5-5-medium' };
+  assert.deepEqual(providerChain(agy, config).map((s) => s.model), ['claude-opus-5-5-medium', 'gemini-4-neon-medium', 'n']);
+  const until = Date.now() + HOUR;
+  const call = async (s) => { if (/^claude/.test(s.model)) throw Object.assign(new ProviderError('cli_usage_limit'), { limit: { until, modelOnly: false } }); return { text: s.model }; };
+  assert.equal((await withFallback(agy, config, call)).text, 'gemini-4-neon-medium');
+  assert.equal(healthView().antigravity.until, until);
+  assert.equal(healthView().gemini, undefined);
+  assert.match((await withFallback(agy, config, call)).fallback, /cli_usage_limit, skipped/);
+  clearHealth();
+});
+
+test('a second NVIDIA model answers only when the first hit its own limit', async () => {
+  const config = setup({ models: { nvidia: 'big' }, fallback: ['nvidia'] });
+  const run = async (code) => {
+    clearHealth(); const seen = [];
+    const reply = await withFallback({ ...site, provider: 'nvidia', model: 'big' }, config, async (s) => { seen.push(s.model); if (s.model === 'big') throw new ProviderError(code); return { text: 'ok' }; }).catch((e) => e.code);
+    return [seen, reply.text || reply];
+  };
+  assert.deepEqual(await run('provider_rate_limited'), [['big', 'n'], 'ok']);
+  assert.deepEqual(await run('provider_timeout'), [['big'], 'provider_timeout']);
   clearHealth();
 });

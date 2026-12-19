@@ -6,8 +6,12 @@ let freebuff = null;        // interactive-only CLI status
 const usage = {};           // what is left per subscription that reports it: { claude | codex | antigravity: { tried, value } }
 let toolVersions = null;    // pinned / installed / npm latest
 const PROVIDERS = [['anthropic', 'Anthropic API'], ['openai', 'OpenAI API'], ['nvidia', 'NVIDIA NIM'], ['ollama', 'Remote Ollama'], ['claude-cli', 'Claude subscription (CLI)'], ['codex-cli', 'ChatGPT subscription (Codex CLI)'], ['antigravity-cli', 'Google Antigravity (CLI)'], ['copilot-cli', 'GitHub Copilot (CLI)'], ['muse-cli', 'Meta Muse (CLI)']];
-const MASTER_CHOICES = [['', 'Per assistant'], ['claude', 'Claude'], ['codex', 'Codex'], ['antigravity', 'Antigravity'], ['copilot', 'Copilot'], ['muse', 'Muse'], ['nvidia', 'NVIDIA'], ['ollama', 'Ollama']];
-const MASTER_PROVIDER = { claude: 'claude-cli', codex: 'codex-cli', antigravity: 'antigravity-cli', copilot: 'copilot-cli', muse: 'muse-cli', nvidia: 'nvidia', ollama: 'ollama' };
+const MASTER_CHOICES = [['', 'Per assistant'], ['claude', 'Claude'], ['codex', 'Codex'], ['antigravity', 'Antigravity Claude'], ['gemini', 'Antigravity Gemini'], ['copilot', 'Copilot'], ['muse', 'Muse'], ['nvidia', 'NVIDIA'], ['ollama', 'Ollama']];
+const MASTER_PROVIDER = { claude: 'claude-cli', codex: 'codex-cli', antigravity: 'antigravity-cli', gemini: 'antigravity-cli', copilot: 'copilot-cli', muse: 'muse-cli', nvidia: 'nvidia', ollama: 'ollama' };
+// Antigravity is two choices on one sign-in; Google counts their models and usage apart.
+const fitsChoice = (key, id) => MASTER_PROVIDER[key] !== 'antigravity-cli' || /^(claude|gpt)/i.test(id) === (key === 'antigravity');
+const choiceModels = (key) => (models[MASTER_PROVIDER[key]] || []).filter((id) => fitsChoice(key, id));
+const blankModel = (id) => id ? `${id} (default)` : "Tool's own default";
 const isCli = (p) => p.endsWith('-cli');
 // Views: the dashboard plus focused Settings pages.
 const VIEWS = ['dashboard', 'providers', 'connections', 'github', 'spam', 'followups', 'actions', 'roadmap', 'account'];
@@ -82,26 +86,27 @@ const limitName = (w) => ({ weekly: 'Week', '5h': '5 hours' }[w] || w);
 const shortTime = (ms) => new Date(ms).toLocaleString([], { ...(new Date(ms).toDateString() === new Date().toDateString() ? {} : { month: 'short', day: 'numeric' }), hour: 'numeric', minute: '2-digit' });
 const leftPill = (left, text, title) => h('span', { class: 'pill ' + (left >= 20 ? 'on' : left > 0 ? 'off' : 'bad'), title }, text);
 
-/** The tightest limit of a subscription for the model it is set to (Antigravity counts Claude/GPT and Gemini apart): { left, title } or null. */
-function usageLeft(key, model) {
-  const pool = key === 'antigravity' && /^(claude|gpt)/i.test(model || '') ? 'claude' : '';
-  const limits = ((usage[key] && usage[key].value && usage[key].value.groups) || []).filter((g) => g.pool === pool).flatMap((g) => g.limits.map((l) => ({ ...l, name: g.name })));
+const usageKey = (key) => key === 'gemini' ? 'antigravity' : key;
+const usageGroups = (key) => { const u = usage[usageKey(key)]; return ((u && u.value && u.value.groups) || []).filter((g) => g.pool === (key === 'antigravity' ? 'claude' : '')); };
+/** The tightest limit of a subscription: { left, title } or null. */
+function usageLeft(key) {
+  const limits = usageGroups(key).flatMap((g) => g.limits.map((l) => ({ ...l, name: g.name })));
   if (!limits.length) return null;
   return { left: Math.min(...limits.map((l) => l.left)), title: limits.map((l) => `${l.name}: ${limitName(l.window)} ${l.left}% left`).join(' · ') };
 }
-function usagePill(key, model) {
-  const u = usageLeft(key, model);
+function usagePill(key) {
+  const u = usageLeft(key);
   return u && leftPill(u.left, `${u.left}% left`, u.title);
 }
 
 function usageBox(key, note) {
-  const u = usage[key] && usage[key].value;
+  const u = usage[usageKey(key)] && usage[usageKey(key)].value;
   return h('div', { class: 'sub' },
     h('h3', null, 'Usage left'),
-    u ? u.groups.map((g) => h('div', { class: 'uselimit' }, h('strong', null, g.name),
+    u ? usageGroups(key).map((g) => h('div', { class: 'uselimit' }, h('strong', null, g.name),
       g.limits.map((l) => h('span', { class: 'meta' }, leftPill(l.left, `${limitName(l.window)} ${l.left}%`), l.resetAt ? ` resets ${shortTime(l.resetAt)}` : '')))) : h('div', { class: 'meta' }, 'Not available'),
     note ? h('div', { class: 'meta' }, note) : null,
-    h('div', { class: 'actions mt' }, h('button', { type: 'button', onclick: (e) => { e.target.disabled = true; loadUsage(key); } }, 'Refresh'),
+    h('div', { class: 'actions mt' }, h('button', { type: 'button', onclick: (e) => { e.target.disabled = true; loadUsage(usageKey(key)); } }, 'Refresh'),
       u ? h('span', { class: 'meta' }, 'as of ' + shortTime(u.at)) : null));
 }
 const noUsageBox = (text) => h('div', { class: 'sub' }, h('h3', null, 'Usage left'), h('div', { class: 'meta' }, text));
@@ -156,12 +161,11 @@ const treeOpen = new Set();
 function modelPicker(site) {
   const provider = h('select', null, ...PROVIDERS.map(([p, label]) => h('option', { value: p, selected: p === (site ? site.provider : 'anthropic') }, label)));
   const list = h('datalist', { id: 'models-' + (site ? site.id : 'new') });
-  const model = h('input', { value: site ? site.model : '', list: list.id, placeholder: 'blank = CLI default (API: model id)' });
+  const model = h('input', { value: site ? site.model : '', list: list.id, placeholder: blankModel(state.defaults[provider.value]) });
   const refreshList = () => {
-    model.placeholder = provider.value === 'nvidia' ? `blank = default (${nvDefault() || 'none saved'})` : 'blank = CLI default (API: model id)';
+    model.placeholder = blankModel(state.defaults[provider.value]);
     return loadModels(provider.value, list);
   };
-  if (provider.value === 'nvidia') model.placeholder = `blank = default (${nvDefault() || 'none saved'})`;
   provider.addEventListener('change', refreshList);
   model.addEventListener('focus', refreshList, { once: true });
   return { provider, model, list };
@@ -484,6 +488,12 @@ function howView(how) {
 }
 
 // pasteAlt: put the paste box behind a collapsed fallback (logins that are best done inside the pod).
+const testButton = (name, label) => h('button', { type: 'button', onclick: () => run(async () => {
+  const r = await api('/cli/' + name + '/test', 'POST');
+  await refresh(); // the fallback order shows what the test found
+  notice = r.ok ? { kind: 'ok', text: `${label}: replied “${r.reply}”` } : { kind: 'err', text: `${label}: test failed — ${words(r.error)}${r.detail ? ' — ' + r.detail : ''}` };
+}) }, 'Test');
+
 function cliRow(name, label, how, field, pasteAlt) {
   const info = cli && cli[name];
   const isToken = ['claudeToken', 'copilotToken', 'museToken'].includes(field);
@@ -508,11 +518,7 @@ function cliRow(name, label, how, field, pasteAlt) {
         : h('div', null, h('div', { class: 'row mt' }, input), save);
     })(),
     h('div', { class: 'actions mt' },
-      h('button', { type: 'button', onclick: () => run(async () => {
-        const r = await api('/cli/' + name + '/test', 'POST');
-        await refresh(); // the fallback order shows what the test found
-        notice = r.ok ? { kind: 'ok', text: `${label}: replied “${r.reply}”` } : { kind: 'err', text: `${label}: test failed — ${words(r.error)}${r.detail ? ' — ' + r.detail : ''}` };
-      }) }, 'Test'),
+      testButton(name, label),
       isToken && info && info.tokenSet ? h('button', { class: 'danger', type: 'button', onclick: () => run(async () => { cli = await api('/cli', 'PUT', { [field]: null }); }, label + ' token removed') }, 'Remove') : null));
 }
 
@@ -561,9 +567,9 @@ function masterBar() {
     const providerKey = MASTER_PROVIDER[m.provider];
     const ready = m.provider === 'ollama' ? state.ollama && state.ollama.tunnelConnected : m.provider === 'nvidia' ? state.keys.nvidia.set : cli && cli[m.provider] && cli[m.provider].loggedIn;
     const readyText = ready ? 'Ready' : (m.provider === 'ollama' ? 'Disconnected' : m.provider === 'nvidia' ? 'API key needed' : 'Login needed');
-    const pick = h('input', { list: 'mmodels', placeholder: m.provider === 'nvidia' ? `Model (blank = ${nvDefault() || 'default, none saved'})` : 'Choose a model (blank = default)', 'aria-label': 'Model', value: m.models[m.provider] || '' });
+    const pick = h('input', { list: 'mmodels', placeholder: blankModel(m.defaults[m.provider]), 'aria-label': 'Model', value: m.models[m.provider] || '' });
     const list = h('datalist', { id: 'mmodels' });
-    if (models[providerKey]) models[providerKey].forEach((id) => list.append(modelOption(providerKey, id)));
+    if (models[providerKey]) choiceModels(m.provider).forEach((id) => list.append(modelOption(providerKey, id)));
     else modelIds(providerKey).then((ids) => { models[providerKey] = ids; if (state) render(); }).catch(() => { models[providerKey] = []; });
     // Saves as soon as a model is picked or typed (change fires on selection and on leaving the field).
     pick.addEventListener('change', () => { if (pick.value.trim() !== (m.models[m.provider] || '')) saveMaster(m.provider, { ...m.models, [m.provider]: pick.value.trim() }, 'Master model saved'); });
@@ -594,14 +600,14 @@ function fallbackRow(m) {
       return h('span', { class: 'pill bad', title: `Skipped until ${until.toLocaleString()}. A passed test in AI Providers ends this sooner.` },
         bad.code === 'cli_usage_limit' ? `out of usage · back ${back}` : words(bad.code));
     }
-    return m.ready && !m.ready[key] ? h('span', { class: 'pill off', title: 'Skipped until it is set up in AI Providers' }, 'not set up') : usagePill(key, m.models[key]);
+    return m.ready && !m.ready[key] ? h('span', { class: 'pill off', title: 'Skipped until it is set up in AI Providers' }, 'not set up') : [usagePill(key), key === 'nvidia' && m.nvidiaBackup ? h('span', { class: 'meta', title: 'NVIDIA limits each model by itself' }, `at its limit: ${m.nvidiaBackup}`) : null];
   };
   // Model of a fallback step; the main AI's model has its own field above. The list loads on first focus.
   const modelBox = (key) => {
     const provider = MASTER_PROVIDER[key];
     const list = h('datalist', { id: 'fbmodels-' + key });
-    const pick = h('input', { class: 'fbmodel', list: 'fbmodels-' + key, placeholder: 'default model', 'aria-label': `${name(key)} model`, title: m.models[key] || 'Default model', value: m.models[key] || '' });
-    const fill = () => list.replaceChildren(...(models[provider] || []).map((id) => modelOption(provider, id)));
+    const pick = h('input', { class: 'fbmodel', list: 'fbmodels-' + key, placeholder: blankModel(m.defaults[key]), 'aria-label': `${name(key)} model`, title: m.models[key] || blankModel(m.defaults[key]), value: m.models[key] || '' });
+    const fill = () => list.replaceChildren(...choiceModels(key).map((id) => modelOption(provider, id)));
     fill();
     pick.addEventListener('focus', async () => {
       if (models[provider] && models[provider].length) return;
@@ -635,7 +641,7 @@ function quickStatus() {
     ready == null ? null : h('span', { class: 'qdot ' + (ready ? 'ok' : 'no') }),
     h('span', { class: 'qlabel' }, label), value == null ? null : h('strong', null, value));
   const provider = (label, key, info, name) => {
-    const u = info && info.loggedIn && name ? usageLeft(name, state.master && state.master.models[name]) : null;
+    const u = info && info.loggedIn && name ? usageLeft(name) : null;
     return button(label, u ? `${u.left}%` : null, Boolean(info && info.loggedIn), () => { vendor = key; go('providers'); }, u ? u.title : info && info.loggedIn ? `${label} ready` : `${label} login needed`);
   };
   return h('nav', { class: 'quickbar', 'aria-label': 'System status' },
@@ -644,7 +650,8 @@ function quickStatus() {
     button('Errors', errors, errors === 0, () => { activity.problems = true; setRailOpen(true); loadActivity(); }),
     provider('Claude', 'anthropic', cli && cli.claude, 'claude'),
     provider('Codex', 'openai', cli && cli.codex, 'codex'),
-    provider('Google', 'google', cli && cli.antigravity, 'antigravity'),
+    provider('Antigravity Claude', 'google', cli && cli.antigravity, 'antigravity'),
+    provider('Antigravity Gemini', 'gemini', cli && cli.gemini, 'gemini'),
     provider('Copilot', 'copilot', cli && cli.copilot),
     provider('Muse', 'muse', cli && cli.muse),
     provider('Freebuff', 'freebuff', freebuff && { loggedIn: freebuff.loggedIn }),
@@ -700,7 +707,7 @@ function timeoutsPanel() {
 }
 
 /* ---------- AI Providers: one entry per vendor; its subscription login, API key or connection on the right ---------- */
-const VENDORS = [['openai', 'ChatGPT', 'OpenAI'], ['anthropic', 'Claude', 'Anthropic'], ['nvidia', 'NVIDIA NIM', 'NVIDIA'], ['google', 'Google', 'Antigravity'], ['freebuff', 'Freebuff', 'Interactive CLI'], ['ollama', 'Ollama', 'Self-hosted'], ['copilot', 'GitHub Copilot', 'GitHub'], ['muse', 'Muse', 'Meta']];
+const VENDORS = [['openai', 'ChatGPT', 'OpenAI'], ['anthropic', 'Claude', 'Anthropic'], ['nvidia', 'NVIDIA NIM', 'NVIDIA'], ['google', 'Antigravity Claude', 'Google'], ['gemini', 'Antigravity Gemini', 'Google'], ['freebuff', 'Freebuff', 'Interactive CLI'], ['ollama', 'Ollama', 'Self-hosted'], ['copilot', 'GitHub Copilot', 'GitHub'], ['muse', 'Muse', 'Meta']];
 let vendor = 'openai';
 const cliTone = (i) => !i || !i.version ? 'bad' : i.loggedIn ? 'on' : 'off';
 
@@ -710,7 +717,7 @@ function vendorPills(key) {
   if (key === 'openai') return [sub('codex', 'Subscription'), apiKey('openai')];
   if (key === 'anthropic') return [sub('claude', 'Subscription'), apiKey('anthropic')];
   if (key === 'nvidia') return [apiKey('nvidia')];
-  if (key === 'google') return [sub('antigravity', 'Subscription')];
+  if (key === 'google' || key === 'gemini') return [sub('antigravity', 'Subscription')];
   if (key === 'freebuff') return [h('span', { class: 'pill ' + (freebuff && freebuff.loggedIn ? 'on' : 'off') }, freebuff && freebuff.loggedIn ? 'Ready' : 'Login needed')];
   if (key === 'copilot') return [sub('copilot', 'Token')];
   if (key === 'muse') return [sub('muse', 'API key')];
@@ -739,12 +746,16 @@ function vendorBody(key) {
     usageBox('claude', 'API key: billed per use, no remaining amount reported.'))];
   if (key === 'nvidia') return nvidiaPanel();
   if (key === 'google') return [h('div', { class: 'grid2' },
-    cliRow('antigravity', 'Google Antigravity (agy)', [
+    cliRow('antigravity', 'Google sign-in (Claude and Gemini)', [
       ['In Terminal on your Mac, log in to OpenShift:', 'oc login'],
       ['Start the login inside the AJMCP pod:', POD + 'agy'],
       ['Complete the Google sign-in in the browser and paste the code back into Terminal.'],
       ['Click Test below.']], 'agyAuth', 'Paste the oauth token file instead (a Mac copy is usually stale)'),
     usageBox('antigravity'))];
+  if (key === 'gemini') return [h('div', { class: 'grid2' },
+    h('div', { class: 'sub' }, h('h3', null, 'Google sign-in'), h('div', { class: 'meta' }, 'Shared with Antigravity Claude.'),
+      h('div', { class: 'actions mt' }, testButton('gemini', 'Antigravity Gemini'), h('button', { type: 'button', onclick: () => { vendor = 'google'; render(); } }, 'Open sign-in'))),
+    usageBox('gemini'))];
   if (key === 'copilot') return [h('div', { class: 'grid2' },
     cliRow('copilot', 'GitHub Copilot', [
       ['On GitHub: Settings → Developer settings → Personal access tokens → Fine-grained tokens → create one with the Copilot Requests permission.'],

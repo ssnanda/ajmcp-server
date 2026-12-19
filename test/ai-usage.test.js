@@ -48,8 +48,8 @@ test('a used-up Gemini allowance does not stop Claude in Antigravity, and the ot
   noteFailure(gemini, limit);
   assert.equal(first(gemini), 'claude-cli');
   assert.equal(first(opus), 'antigravity-cli');
-  assert.ok(healthView().antigravity);
-  assert.equal(healthView(Date.now(), { antigravity: opus.model }).antigravity, undefined);
+  assert.ok(healthView().gemini); // shown at Antigravity Gemini only
+  assert.equal(healthView().antigravity, undefined);
   clearHealth();
   noteFailure(opus, limit);
   assert.equal(first(sonnet), 'claude-cli'); // same allowance

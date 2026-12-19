@@ -3,13 +3,13 @@ import { execFile } from 'node:child_process';
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { hashPassword, verifyPassword } from './password.js';
-import { StoreError, KEY_PROVIDERS } from './store.js';
+import { StoreError, KEY_PROVIDERS, PROVIDERS } from './store.js';
 import { CliError, cliStatus, cliModels, isCliProvider, runCli, saveCodexAuth, saveAgyAuth } from './cli.js';
-import { masterOf, applyMaster, MASTER_LABELS, MASTER_PROVIDERS, PROVIDER_OF } from './master.js';
+import { masterOf, applyMaster, choiceModel, defaultModel, describeModel, MASTER_LABELS, MASTER_PROVIDERS, PROVIDER_OF } from './master.js';
 import { createNvidia, NVIDIA_BASE } from './nvidia.js';
 import { nvidiaUsage } from './nvidia-usage.js';
 import { aiUsage, USAGE_PROVIDERS } from './ai-usage.js';
-import { clearHealth, healthView, isReady, noteFailure, openHealth } from './fallback.js';
+import { clearHealth, healthView, isReady, noteFailure, nvidiaBackup, noteSuccess, openHealth } from './fallback.js';
 import { generateReply, listNvidiaModels, listOllamaModels, ProviderError, InputError } from './provider.js';
 import { APP_VERSION } from './version.js';
 import { knowledgeChars } from './knowledge.js';
@@ -219,7 +219,8 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
   const masterView = () => {
     const m = masterOf(config);
     return {
-      provider: m.provider, models: m.models, fallback: m.fallback, health: healthView(Date.now(), m.models),
+      provider: m.provider, models: m.models, fallback: m.fallback, health: healthView(Date.now(), { nvidia: choiceModel('nvidia', config) }),
+      defaults: Object.fromEntries(MASTER_PROVIDERS.map((p) => [p, defaultModel(p, config)])), nvidiaBackup: nvidiaBackup(m.models.nvidia, config),
       ready: Object.fromEntries(MASTER_PROVIDERS.map((p) => [p, isReady(PROVIDER_OF[p], config, m.models[p])])), label: m.provider ? MASTER_LABELS[m.provider] : '',
       sites: store.sites().map((s) => { const eff = applyMaster(s, config); return { id: s.id, own: s.provider, running: eff.provider, model: eff.model || '' }; })
     };
@@ -235,6 +236,8 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
     keys: { openai: store.keyInfo('openai'), anthropic: store.keyInfo('anthropic'), nvidia: store.keyInfo('nvidia') },
     roadmap: store.roadmap(),
     master: masterView(),
+    // What an assistant with no model of its own runs on, per provider ('' = the tool chooses).
+    defaults: Object.fromEntries(PROVIDERS.map((provider) => { const { model } = describeModel({ provider, model: '' }, { ...config, master: { ...config.master, provider: '' } }); return [provider, model === 'default' || /^SET_SUPPORTED/.test(model) ? '' : model]; })),
     timeouts: { ...(config.timeouts || {}) },
     nvidia: nvidiaView(),
     ollama: {
@@ -556,16 +559,17 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
       if ('agyAuth' in body) { saveAgyAuth(config, body.agyAuth); clearHealth('antigravity-cli'); }
       return send(res, 200, await cliStatus(config));
     }
-    const cliTest = /^\/admin\/api\/cli\/(claude|codex|antigravity|copilot|muse)\/test$/.exec(path);
+    const cliTest = /^\/admin\/api\/cli\/(claude|codex|antigravity|gemini|copilot|muse)\/test$/.exec(path);
     if (method === 'POST' && cliTest) {
-      const provider = `${cliTest[1]}-cli`;
+      const provider = PROVIDER_OF[cliTest[1]];
+      const model = choiceModel(cliTest[1], config); // what calls without a model of their own run on
       try {
-        const reply = await runCli({ provider, model: '', systemPrompt: '' }, [{ role: 'user', content: 'Reply with the single word OK.' }], config, { debug: true });
-        clearHealth(provider); // it works again: stop skipping it
+        const reply = await runCli({ provider, model, systemPrompt: '' }, [{ role: 'user', content: 'Reply with the single word OK.' }], config, { debug: true });
+        noteSuccess({ provider, model }); if (provider !== 'antigravity-cli') clearHealth(provider); // it works again: stop skipping it
         return send(res, 200, { ok: true, reply: reply.text.slice(0, 80) });
       } catch (error) {
         if (error instanceof CliError) {
-          if (error.code === 'cli_usage_limit') noteFailure({ provider, model: '' }, error);
+          if (error.code === 'cli_usage_limit') noteFailure({ provider, model }, error);
           return send(res, 200, { ok: false, error: error.code, detail: error.detail });
         }
         throw error;

@@ -3,7 +3,7 @@
 import { spawn, execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
-import { timeoutMs } from './master.js';
+import { learnModels, timeoutMs } from './master.js';
 import { limitInfo } from './reset-time.js';
 
 export const CLI_PROVIDERS = Object.freeze({ 'claude-cli': 'claude', 'codex-cli': 'codex', 'antigravity-cli': 'agy', 'copilot-cli': 'copilot', 'muse-cli': 'muse' });
@@ -264,7 +264,7 @@ export async function cliModels(config, provider) {
         resolve(agyPicks(String(out).split(/\r?\n/).map((l) => l.trim().split(/\s+/)[0]).filter((s) => /^[A-Za-z0-9][A-Za-z0-9._:/-]{1,100}$/.test(s) && /[a-z]/.test(s) && /\d|-/.test(s))).slice(0, 60));
       });
     });
-    if (ids.length) modelCache.set(provider, { at: Date.now(), ids });
+    if (ids.length) { modelCache.set(provider, { at: Date.now(), ids }); if (provider !== 'muse-cli') learnModels(provider, ids); }
     return ids;
   }
   if (provider === 'muse-cli') {
@@ -273,7 +273,7 @@ export async function cliModels(config, provider) {
     const ids = await new Promise((resolve) => {
       execFile('muse', ['exec', '--list-models'], { timeout: 15000, maxBuffer: 1_000_000, shell: false, env: cliEnv(config, 'muse') }, (err, out) => resolve(err ? [] : [...new Set(String(out).split(/\r?\n/).map((l) => l.trim().split(/\s+/)[0]).filter((s) => /^muse-[A-Za-z0-9.-]{1,80}$/.test(s)))]));
     });
-    if (ids.length) modelCache.set(provider, { at: Date.now(), ids });
+    if (ids.length) { modelCache.set(provider, { at: Date.now(), ids }); if (provider !== 'muse-cli') learnModels(provider, ids); }
     return ids;
   }
   if (provider === 'copilot-cli') return []; // no model-list command: type a model id or leave blank for the default
@@ -290,8 +290,19 @@ export async function cliModels(config, provider) {
       } catch { resolve([]); }
     });
   });
-  if (ids.length) modelCache.set(provider, { at: Date.now(), ids });
+  if (ids.length) { modelCache.set(provider, { at: Date.now(), ids }); if (provider !== 'muse-cli') learnModels(provider, ids); }
   return ids;
+}
+
+/** Keeps the default models (master.js) current with what the signed-in tools offer: now and every 12 hours. */
+export function startModelChecks(config) {
+  const check = async () => {
+    for (const [provider, binary] of [['codex-cli', 'codex'], ['antigravity-cli', 'agy']]) if (cliLoggedIn(config, binary)) await cliModels(config, provider).catch(() => {});
+  };
+  check();
+  const timer = setInterval(check, 12 * 3_600_000);
+  timer.unref();
+  return { stop: () => clearInterval(timer) };
 }
 
 const cache = { at: 0, value: null };
@@ -312,6 +323,7 @@ export async function cliStatus(config) {
     claude: { version: cache.value.claude, loggedIn: cliLoggedIn(config, 'claude'), tokenSet: Boolean(config.claudeOauthToken) },
     codex: { version: cache.value.codex, loggedIn: cliLoggedIn(config, 'codex') },
     antigravity: { version: cache.value.agy, loggedIn: cliLoggedIn(config, 'agy') },
+    gemini: { version: cache.value.agy, loggedIn: cliLoggedIn(config, 'agy') }, // the same sign-in, its own usage
     copilot: { version: cache.value.copilot, loggedIn: cliLoggedIn(config, 'copilot'), tokenSet: Boolean(config.copilotToken) },
     muse: { version: cache.value.muse, loggedIn: cliLoggedIn(config, 'muse'), tokenSet: Boolean(config.museToken) }
   };

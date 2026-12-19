@@ -3,7 +3,7 @@
 // a subscription that ran out of usage is skipped until it resets (reset-time.js), also across restarts.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { MASTER_PROVIDERS, PROVIDER_OF, masterOf } from './master.js';
+import { MASTER_PROVIDERS, PROVIDER_OF, choiceModel, masterOf, poolOf } from './master.js';
 import { CLI_PROVIDERS, cliLoggedIn, isCliProvider } from './cli.js';
 
 /** Callers (AJOps, the website plugins) give up after about 100 s: all attempts together must fit in this. */
@@ -21,8 +21,6 @@ const MINUTE = 60_000;
 const LONG = new Set(['cli_usage_limit', 'cli_login_expired', 'provider_out_of_credit', 'provider_auth_failed', 'provider_not_configured', 'cli_unavailable']);
 const health = new Map(); // "provider|model", or "provider|*" (Antigravity's Claude/GPT allowance: "|*claude") when all of it is used up -> { provider, code, at, until }
 const keyOf = (site) => `${site.provider}|${site.model || ''}`;
-/** Google counts Claude and GPT models apart from Gemini: one being used up does not stop the other. '' = the provider's only (or Gemini) allowance. */
-export const poolOf = (provider, model = '') => (provider === 'antigravity-cli' && /^\*?(claude|gpt)/i.test(model) ? 'claude' : '');
 const wholeKey = (site) => `${site.provider}|*${poolOf(site.provider, site.model)}`;
 /** The entry that keeps this AI out the longest. */
 const entryOf = (site) => [health.get(keyOf(site)), health.get(wholeKey(site))].filter(Boolean).sort((a, b) => b.until - a.until)[0];
@@ -75,12 +73,13 @@ export function clearHealth(provider = '') {
 }
 const cooling = (site, now) => (entryOf(site)?.until || 0) > now;
 
-/** Failure per master choice ('claude', 'codex' ...) that keeps it skipped the longest, for the admin screen. `models`: the master's model per choice. */
+/** Failure per master choice ('claude', 'codex' ...) that keeps it skipped the longest, for the admin screen. `models`: NVIDIA limits each model apart, so only its chosen one counts. */
 export function healthView(now = Date.now(), models = {}) {
   const out = {};
   for (const [key, h] of health) {
-    const name = MASTER_PROVIDERS.find((p) => PROVIDER_OF[p] === h.provider);
-    if (name && poolOf(h.provider, key.slice(h.provider.length + 1)) !== poolOf(h.provider, models[name] || '')) continue; // the other allowance
+    const model = key.slice(h.provider.length + 1);
+    const name = MASTER_PROVIDERS.find((p) => PROVIDER_OF[p] === h.provider && (p !== 'antigravity' || poolOf(h.provider, model) === 'claude'));
+    if (name === 'nvidia' && model && models.nvidia && model !== models.nvidia) continue;
     if (name && h.until > now && !(out[name]?.until > h.until)) out[name] = { code: h.code, at: h.at, until: h.until };
   }
   return out;
@@ -94,6 +93,13 @@ export function isReady(provider, config, model = '') {
   return true;
 }
 
+/** NVIDIA limits each model by itself: the saved default and the model of the master switch stand in for each other. '' = no second one. */
+export function nvidiaBackup(model, config) {
+  const first = model || config.nvidiaModel;
+  return [config.nvidiaModel, masterOf(config).models.nvidia].find((id) => id && id !== first) || '';
+}
+const USED_UP = new Set(['provider_rate_limited', 'provider_out_of_credit']);
+
 /**
  * The AIs to try for this call, in order. `site` already has the master switch applied and is always first unless it
  * failed a moment ago; those that did go last instead of being dropped, so an answer is still attempted.
@@ -102,9 +108,13 @@ export function providerChain(site, config, now = Date.now()) {
   const m = masterOf(config);
   const chain = [site];
   for (const name of m.fallback) {
-    const next = { ...site, provider: PROVIDER_OF[name], model: m.models[name] || '' };
-    if (!chain.some((s) => s.provider === next.provider) && isReady(next.provider, config, next.model)) chain.push(next);
+    const next = { ...site, provider: PROVIDER_OF[name], model: choiceModel(name, config) };
+    // Once per allowance: Antigravity Claude and Antigravity Gemini can follow each other.
+    if (!chain.some((s) => s.provider === next.provider && poolOf(s.provider, s.model) === poolOf(next.provider, next.model)) && isReady(next.provider, config, next.model)) chain.push(next);
   }
+  const at = chain.findIndex((s) => s.provider === 'nvidia');
+  const backup = at >= 0 && nvidiaBackup(chain[at].model, config);
+  if (backup) chain.splice(at + 1, 0, { ...chain[at], model: backup, standInFor: chain[at] }); // used only when the first one hit its limit
   return [...chain.filter((s) => !cooling(s, now)), ...chain.filter((s) => cooling(s, now))];
 }
 
@@ -115,26 +125,28 @@ export async function withFallback(site, config, call, { now = Date.now } = {}) 
   const failed = [];
   const total = config.longMs || TOTAL_MS;
   let queueError;
-  const skipped = chain[0].provider !== site.provider ? `${site.provider} (${entryOf(site)?.code || 'failed'}, skipped)` : '';
-  const trail = () => [skipped, ...failed.map((f) => `${f.site.provider} (${f.error.code})`)].filter(Boolean).join(' → ');
+  const main = chain.filter((s) => !s.standInFor);
+  const skipped = (by) => (by !== site && !failed.some((f) => f.site === site) ? `${site.provider} (${entryOf(site)?.code || 'failed'}, skipped)` : '');
+  const trail = (by) => [skipped(by), ...failed.map((f) => `${f.site.provider} (${f.error.code})`)].filter(Boolean).join(' → ');
   for (const [i, candidate] of chain.entries()) {
     if (queueError && isCliProvider(candidate.provider)) continue;
+    if (candidate.standInFor && !(cooling(candidate.standInFor, now()) && USED_UP.has(entryOf(candidate.standInFor).code))) continue;
     const left = total - (now() - start);
     if (i > 0 && left < MIN_ATTEMPT_MS) break;
     const own = config.timeouts && (config.timeouts[candidate.model] || config.timeouts[candidate.provider]);
-    const last = i === chain.length - 1;
+    const last = !chain.slice(i + 1).some((s) => !s.standInFor);
     // A single AI keeps its normal time limit; so does one with a limit set by hand.
-    const limit = chain.length === 1 || (own && i === 0) ? undefined : last ? left : Math.min(own ? own * 1000 : ATTEMPT_MS, left);
+    const limit = main.length === 1 || (own && i === 0) ? undefined : last ? left : Math.min(own ? own * 1000 : ATTEMPT_MS, left);
     try {
       const limits = limit ? { ...config, maxCallMs: limit } : { ...config };
       if (config.longMs) limits.maxCallMs = Math.min(last ? left : Math.max(MIN_ATTEMPT_MS, left - LONG_RESERVE_MS), own ? own * 1000 : left);
       if (isCliProvider(candidate.provider)) {
-        limits.queueWaitMs = Math.max(0, Math.min(config.longMs ? 120_000 : chain.length === 1 ? ONLY_AI_WAIT_MS : 15_000, left - MIN_ATTEMPT_MS));
+        limits.queueWaitMs = Math.max(0, Math.min(config.longMs ? 120_000 : main.length === 1 ? ONLY_AI_WAIT_MS : 15_000, left - MIN_ATTEMPT_MS));
         if (config.longMs || limit) limits.requestLeftMs = left;
       }
       const reply = await call(candidate, limits);
       noteSuccess(candidate);
-      return trail() ? { ...reply, fallback: trail(), modelFailures: failed.map((item) => publicFailure(item.site, item.error, config)) } : reply;
+      return trail(candidate) ? { ...reply, fallback: trail(candidate), modelFailures: failed.map((item) => publicFailure(item.site, item.error, config)) } : reply;
     } catch (error) {
       if (!error || typeof error.code !== 'string' || error.name === 'InputError') throw error;
       if (error.code === 'cli_queue_full' || error.code === 'cli_queue_timeout') {
@@ -144,11 +156,11 @@ export async function withFallback(site, config, call, { now = Date.now } = {}) 
       }
       noteFailure(candidate, error, now());
       failed.push({ site: candidate, error });
-      if (!last) console.info(JSON.stringify({ event: 'ai_fallback', site: site.id, from: candidate.provider, error: error.code, to: chain[i + 1].provider, ...(error.limit?.until ? { until: new Date(error.limit.until).toISOString() } : {}) }));
+      if (!last) console.info(JSON.stringify({ event: 'ai_fallback', site: site.id, from: candidate.provider, model: candidate.model, error: error.code, to: chain[i + 1].provider, ...(error.limit?.until ? { until: new Date(error.limit.until).toISOString() } : {}) }));
     }
   }
   const { error } = failed.find(f => f.error !== queueError) || failed[0];
   error.modelFailures = failed.map((item) => publicFailure(item.site, item.error, config));
-  if (failed.length > 1) error.fallback = trail();
+  if (failed.length > 1) error.fallback = trail(site);
   throw error;
 }

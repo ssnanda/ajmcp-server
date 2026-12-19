@@ -81,8 +81,8 @@ export function loadConfig(env = process.env, read = readFileSync) {
       knownHostsConfigured: existsSync(ollamaKnownHostsFile),
       tunnelReadyFile: env.OLLAMA_TUNNEL_READY_FILE || '/run/ollama-tunnel/ready'
     },
-    // Master switch (claude | codex | antigravity | empty = every site uses its own provider). The admin UI setting wins once saved.
-    master: { provider: ['claude', 'codex', 'antigravity', 'copilot', 'muse', 'nvidia', 'ollama'].includes(String(env.AI_MASTER_PROVIDER || '').toLowerCase()) ? String(env.AI_MASTER_PROVIDER).toLowerCase() : '', models: { claude: '', codex: '', antigravity: '', copilot: '', muse: '', nvidia: '', ollama: '' }, fallback: [...DEFAULT_FALLBACK_ORDER] },
+    // Master switch (one of MASTER_PROVIDERS | empty = every site uses its own provider). The admin UI setting wins once saved.
+    master: { provider: ['claude', 'codex', 'antigravity', 'gemini', 'copilot', 'muse', 'nvidia', 'ollama'].includes(String(env.AI_MASTER_PROVIDER || '').toLowerCase()) ? String(env.AI_MASTER_PROVIDER).toLowerCase() : '', models: { claude: '', codex: '', antigravity: '', gemini: '', copilot: '', muse: '', nvidia: '', ollama: '' }, fallback: [...DEFAULT_FALLBACK_ORDER] },
     // Per-call time limits in seconds, keyed by model id or provider (admin UI). Anything not listed keeps the default timeout.
     timeouts: {},
     allowedHosts: new Set((env.ALLOWED_HOSTS || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean)),

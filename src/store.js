@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { tokenHash } from './auth.js';
 import { LIMITS } from './knowledge.js';
-import { MASTER_PROVIDERS, DEFAULT_FALLBACK_ORDER, emptyMaster } from './master.js';
+import { MASTER_PROVIDERS, DEFAULT_FALLBACK_ORDER, emptyMaster, fitsChoice } from './master.js';
 import { siteToPackage } from './package.js';
 
 export class StoreError extends Error {
@@ -116,6 +116,13 @@ function cleanMaster(input, order = DEFAULT_FALLBACK_ORDER) {
   if (!Array.isArray(fallback) || !fallback.every((p) => MASTER_PROVIDERS.includes(p))) throw new StoreError('invalid_fallback_order');
   return { provider, models, fallback: [...new Set(fallback)] };
 }
+/** Settings from before Antigravity became two choices: one that ran on a Gemini model is now 'gemini'. */
+function loadMaster(saved) {
+  const m = cleanMaster(saved);
+  if (saved.models?.gemini !== undefined || fitsChoice('antigravity', m.models.antigravity)) return m;
+  const rename = (p) => (p === 'antigravity' ? 'gemini' : p);
+  return { provider: rename(m.provider), models: { ...m.models, antigravity: '', gemini: m.models.antigravity }, fallback: m.fallback.map(rename) };
+}
 
 // Per-model / per-provider call time limits in seconds. Key = model id (e.g. qwen3:14b) or provider (ollama, claude-cli ...).
 export const TIMEOUT_MIN = 5;
@@ -205,7 +212,7 @@ export class SettingsStore {
       keys: { openai: String(data.keys?.openai || ''), anthropic: String(data.keys?.anthropic || ''), nvidia: String(data.keys?.nvidia || ''), claude: String(data.keys?.claude || ''), copilot: String(data.keys?.copilot || ''), muse: String(data.keys?.muse || '') },
       passwordHash: String(data.passwordHash || ''),
       passwordBase: String(data.passwordBase || ''),
-      master: data.master && typeof data.master === 'object' ? cleanMaster(data.master) : undefined,
+      master: data.master && typeof data.master === 'object' ? loadMaster(data.master) : undefined,
       nvidiaModel: MODEL_RE.test(String(data.nvidiaModel || '')) ? String(data.nvidiaModel) : '',
       timeouts: cleanTimeouts(data.timeouts),
       connections: cleanConnections(data.connections),
@@ -554,8 +561,9 @@ export class SettingsStore {
     this.write({ ...this.state, sites: this.state.sites ?? this.sites(), keys: { ...this.state.keys, [provider]: key } });
   }
 
-  /** The master AI switch: provider '' (off) | claude | codex | antigravity, plus an optional model for each. */
+  /** The master AI switch: provider '' (off) or one of MASTER_PROVIDERS, plus an optional model for each. */
   setMaster(input) {
+    for (const p of MASTER_PROVIDERS) if (!fitsChoice(p, String(input?.models?.[p] ?? '').trim())) throw new StoreError(p === 'gemini' ? 'choose_a_gemini_model_here' : 'choose_a_claude_or_gpt_model_here');
     this.write({ ...this.state, sites: this.state.sites ?? this.sites(), master: cleanMaster(input, (this.state.master || this.envMaster).fallback) });
   }
 

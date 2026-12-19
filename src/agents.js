@@ -1,6 +1,6 @@
 import { spawn, execFile } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
-import { agentProviderFor, timeoutMs } from './master.js';
+import { agentProviderFor, choiceModel, timeoutMs } from './master.js';
 import { MUSE_ARGS, cliHome, museEnv } from './cli.js';
 
 function toolEnv(config, provider) {
@@ -33,7 +33,7 @@ export function runAgent(provider, prompt, config, spawnFn = spawn) {
   try { accessSync(config.agentWorkspace, constants.R_OK); }
   catch { throw Object.assign(new Error('agent_workspace_unavailable'), { status: 503 }); }
   const file = provider === 'codex' ? 'codex' : provider === 'antigravity' ? 'agy' : provider === 'copilot' || provider === 'muse' ? provider : 'claude';
-  const model = (config.master && config.master.provider === provider && config.master.models && config.master.models[provider]) || '';
+  const model = m ? choiceModel(m, config) : '';
   const args = provider === 'codex'
     ? ['exec', '--ephemeral', '--sandbox', 'read-only', '--skip-git-repo-check', ...(model ? ['-m', model] : []), prompt]
     : provider === 'antigravity'
