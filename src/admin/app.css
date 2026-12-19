@@ -288,6 +288,7 @@ label.check input { width: auto; min-height: 0; }
 .controls > .card { margin: 0; }
 .rail-launch { position: fixed; right: 16px; bottom: 16px; z-index: 30; display: inline-flex; align-items: center; gap: 6px;
   box-shadow: var(--shadow); }
+.rail-launch .activity-new { background: #c52232; color: white; border-radius: 999px; padding: 2px 7px; font-size: 12px; font-weight: 600; }
 .rail-launch[hidden] { display: none; }
 .rail { display: none; position: fixed; top: 8px; right: 8px; bottom: 8px; z-index: 40; width: min(1040px, calc(100vw - 16px));
   overflow: auto; padding: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 12px;

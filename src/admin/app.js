@@ -1076,12 +1076,26 @@ function ollamaPanel() {
    only the rail, so typing in an assistant panel is never interrupted. */
 const activity = { entries: [], since: null, problems: false, kind: '', auto: true, loaded: false, timer: null, error: '', pinned: false };
 let railEl = null;
+// Remember only request IDs and completion state, never message contents.
+let seenActivity = null;
+try {
+  const saved = sessionStorage.getItem('ajmcp.activity.seen');
+  if (saved) seenActivity = new Set(JSON.parse(saved));
+} catch { /* Storage unavailable: keep the marker in memory. */ }
+const activityKey = e => e.requestId + (e.running ? ':running' : ':finished');
+function markActivitySeen() {
+  const keys = activity.entries.map(activityKey);
+  // A problems-only response omits successful requests already seen.
+  seenActivity = new Set([...new Set([...keys, ...(seenActivity || [])])].slice(0, 600));
+  try { sessionStorage.setItem('ajmcp.activity.seen', JSON.stringify([...seenActivity])); } catch { /* memory only */ }
+}
 
 async function loadActivity() {
   try {
     const [d, ses] = await Promise.all([api('/activity' + (activity.problems ? '?problems=1' : '')), api('/sessions').catch(() => ({ sessions: [] }))]);
     activity.entries = d.entries || []; activity.since = d.since; activity.error = '';
     activity.sessions = ses.sessions || [];
+    if (!seenActivity) markActivitySeen();
   } catch (e) { if (e.message !== 'signed out') activity.error = e.message; }
   activity.loaded = true;
   if (state) paintRail();
@@ -1164,7 +1178,7 @@ const sessionButtons = (site, key) => [
 // "line|customer" digits (see AJOps phone-ai conversationKey) → the customer's number for display.
 const sessionPeer = (key) => { const p = String(key).split('|').pop(); return p && /^\d{10,15}$/.test(p) ? '+' + p : key; };
 
-/* Closed by default: a small "Activity" button (bottom right, with the failed count) opens the panel; Esc or × closes it.
+/* Closed by default: a small "Activity" button (bottom right, with unseen and failed counts) opens the panel; Esc or × closes it.
  * activity.pinned = open. Nothing opens it by itself, whatever happens to the requests. */
 let railLaunchEl = null;
 function setRailOpen(open) {
@@ -1187,7 +1201,11 @@ function paintRail() {
   if (railLaunchEl) {
     const failed = activity.entries.filter(isBad).length;
     railLaunchEl.hidden = activity.pinned;
-    railLaunchEl.replaceChildren('Activity', failed ? h('span', { class: 'pill bad' }, `${failed} failed`) : null);
+    if (activity.pinned && activity.loaded && !activity.error) markActivitySeen();
+    const unseen = activity.entries.filter(e => !seenActivity?.has(activityKey(e))).length;
+    railLaunchEl.replaceChildren('Activity');
+    if (unseen) railLaunchEl.append(h('span', { class: 'activity-new' }, unseen + ' new'));
+    if (failed) railLaunchEl.append(h('span', { class: 'pill bad' }, failed + ' failed'));
   }
   if (!railEl || !activity.pinned) return;
   const top = railEl.scrollTop;
