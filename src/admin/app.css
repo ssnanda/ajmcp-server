@@ -337,3 +337,9 @@ code, .command { overflow-wrap: anywhere; }
   .rail .tbl tr.audit-row td { flex-basis: 100%; }
   .rail .tbl .audit-toggle { margin: 4px 6px 0 0; }
 }
+
+.insurance-detail { width: min(940px, 92vw); max-height: 85vh; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
+.insurance-detail::backdrop { background: #10182866; }
+.insurance-detail details { margin-top: 10px; padding: 10px; background: var(--field); }
+.insurance-detail summary { cursor: pointer; font-weight: 600; }
+.insurance-detail pre { white-space: pre-wrap; font-size: 13px; line-height: 1.5; }

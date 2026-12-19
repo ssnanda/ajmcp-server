@@ -538,7 +538,8 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
         if (!slot.ok) { status = slot.status; return json(res, status, { error: slot.code }, id); }
         try {
           let turn;
-          try { turn = await runAssistantTurn(site, body, config, fetchFn); }
+          const audit = note.purpose === 'insurance' && body?.task === true ? note : undefined;
+          try { turn = await runAssistantTurn(site, body, config, fetchFn, audit); }
           catch (error) { stats.fail(site.id, error.code || error.message); throw error; }
           stats.ok(site.id);
           const { fallback, ...answer } = turn; // admin activity only, not for the caller

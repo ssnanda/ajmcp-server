@@ -85,10 +85,40 @@ export function parseAssistantOutput(text, toolNames) {
   return { type: 'text', text: trimmed };
 }
 
-export async function runAssistantTurn(site, body, config, fetchFn) {
+export async function runAssistantTurn(site, body, config, fetchFn, audit) {
   const request = validateAssistantRequest(body, config);
   const prompt = buildAssistantPrompt(request);
   const assistantSite = { ...site, assistant: true, systemPrompt: body.task === true ? taskRole(site, body.ownInstructions === true) : ASSISTANT_ROLE };
+  if (audit) {
+    audit.subject = request.messages[0].content.match(/^Subject: (.+)$/m)?.[1]?.slice(0, 120);
+    audit.insurance = { system: bounded(assistantSite.systemPrompt), prompt: bounded(prompt) };
+  }
   const reply = await generateReply(assistantSite, [{ role: 'user', content: prompt }], { ...config, maxMessageChars: config.maxAssistantChars + 20000 }, fetchFn);
-  return { ...parseAssistantOutput(reply.text, request.tools.map((t) => t.name)), provider: reply.provider, model: reply.model, ...(reply.fallback ? { fallback: reply.fallback } : {}) };
+  const output = parseAssistantOutput(reply.text, request.tools.map((t) => t.name));
+  if (audit) {
+    audit.insurance.reply = bounded(reply.text);
+    const result = previewInsurance(output.text);
+    audit.parseError = result.error;
+    audit.policyCount = result.count;
+    audit.insurance.preview = result;
+  }
+  return { ...output, provider: reply.provider, model: reply.model, ...(reply.fallback ? { fallback: reply.fallback } : {}) };
+}
+
+function bounded(text = '') {
+  return text.length > 100000 ? text.slice(0, 100000) + '\n[truncated from ' + text.length + ' characters]' : text;
+}
+
+// Mirror AJOps lib/insurance/read.ts extract(). Only AJOps knows the document IDs and save outcome.
+function previewInsurance(text = '') {
+  let data;
+  try { data = JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? ''); }
+  catch { return { error: 'Unreadable JSON' }; }
+  if (!Array.isArray(data.policies)) return { error: 'Missing or invalid policies array' };
+  const policies = data.policies.filter(p => p && typeof p === 'object');
+  let fields = '[Large or deeply nested reply — see response]';
+  try {
+    if (text.length <= 100000) fields = bounded(JSON.stringify(policies, null, 2));
+  } catch { /* A diagnostic must never interrupt delivery of the reply. */ }
+  return { count: policies.length, skipped: data.policies.length - policies.length, fields };
 }

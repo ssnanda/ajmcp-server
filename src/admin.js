@@ -403,7 +403,14 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
     if (method === 'DELETE' && path === '/admin/api/activity') { if (activity) activity.clear(); return send(res, 200, { ok: true }); }
     if (method === 'GET' && path === '/admin/api/activity') {
       const query = new URL(req.url || '/', 'http://localhost').searchParams;
-      return send(res, 200, { since: activity ? activity.since : null, entries: activity ? activity.list({ limit: 200, problemsOnly: query.get('problems') === '1' }) : [] });
+      if (query.has('insurance')) {
+        if (integration) throw new AdminError('not_allowed_for_integration_token', 403);
+        const detail = activity?.insuranceDetail(query.get('insurance'));
+        return detail ? send(res, 200, detail, { 'Cache-Control': 'no-store' }) : send(res, 404, { error: 'details_unavailable' });
+      }
+      const entries = activity ? activity.list({ limit: 200, problemsOnly: query.get('problems') === '1' }) : [];
+      return send(res, 200, { since: activity ? activity.since : null,
+        entries: integration ? entries.map(({ subject, ...summary }) => summary) : entries });
     }
     if (method === 'GET' && path === '/admin/api/models') {
       const provider = new URL(req.url, 'http://localhost').searchParams.get('provider') || '';

@@ -1,6 +1,6 @@
 // Recent requests, newest last, kept only in memory (a restart clears it). Chat transcripts are bounded and
 // visible only through the authenticated admin API. Tokens, credentials and arbitrary request bodies are excluded.
-const FIELDS = ['t', 'requestId', 'method', 'route', 'status', 'ms', 'site', 'via', 'channel', 'sessionId', 'conversation', 'conversationKey', 'sessionStart', 'filtered', 'purpose', 'chars', 'assistant', 'routedFrom', 'provider', 'model', 'fallback', 'error', 'host', 'visitor'];
+const FIELDS = ['subject', 'policyCount', 'parseError', 't', 'requestId', 'method', 'route', 'status', 'ms', 'site', 'via', 'channel', 'sessionId', 'conversation', 'conversationKey', 'sessionStart', 'filtered', 'purpose', 'chars', 'assistant', 'routedFrom', 'provider', 'model', 'fallback', 'error', 'host', 'visitor'];
 const TRANSCRIPT_ROLES = new Set(['user', 'assistant', 'tool']);
 
 function cleanTranscript(raw) {
@@ -28,8 +28,22 @@ export class ActivityLog {
     }
     const transcript = cleanTranscript(entry.transcript);
     if (transcript) clean.transcript = transcript;
+    // Keep sensitive details out of list responses and expire them with the activity row.
+    if (entry.insurance) Object.defineProperty(clean, 'insurance', { value: entry.insurance });
     this.items.push(clean);
     if (this.items.length > this.max) this.items.shift();
+  }
+
+  insuranceDetail(id) {
+    const live = [...this.running].find(x => x.base.requestId === id);
+    const row = live?.note ?? this.items.find(x => x.requestId === id);
+    if (!row) return null;
+    if (!row.insurance) {
+      const base = live?.base ?? row;
+      if (base.route !== '/v1/assistant' || row.purpose !== 'insurance') return null;
+      return { error: row.error || 'No model prompt captured', running: !!live };
+    }
+    return { ...row.insurance, running: !!live, error: row.error, provider: row.provider, model: row.model, fallback: row.fallback };
   }
 
   clear() { this.items = []; }
@@ -59,7 +73,7 @@ export class ActivityLog {
     }
     for (let i = this.items.length - 1; i >= 0 && rows.length < limit; i -= 1) {
       const e = this.items[i];
-      if (problemsOnly && !(e.status >= 400 || e.error)) continue;
+      if (problemsOnly && !(e.status >= 400 || e.error || e.parseError)) continue;
       rows.push(e);
     }
     return rows;

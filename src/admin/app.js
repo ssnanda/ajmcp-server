@@ -72,6 +72,7 @@ function field(label, control) { return h('div', null, h('label', null, label), 
 
 /* ---------- login ---------- */
 function renderLogin(message) {
+  document.querySelector('dialog.insurance-detail')?.close();
   const user = h('input', { name: 'username', autocomplete: 'username', required: true, autofocus: true });
   const pass = h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true });
   const remember = h('input', { type: 'checkbox', name: 'remember', checked: true });
@@ -1100,7 +1101,37 @@ const took = (ms) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
 const openActivity = new Set();
 // Request type for the filter: the client's purpose (e.g. email triage), else the route (chat, mcp, agent…).
 const kindOf = (e) => (e.purpose ? words(e.purpose) : ROUTE_NAMES[e.route] || e.route || 'other');
-const isBad = (x) => !x.running && (x.status >= 400 || x.error);
+const isBad = (x) => !x.running && (x.status >= 400 || x.error || x.parseError);
+
+function insuranceDetail(entry) {
+  const content = h('div', null, 'Loading…');
+  const dialog = h('dialog', { class: 'insurance-detail', 'aria-label': 'Insurance read', onclose: () => dialog.remove() },
+    h('button', { onclick: () => dialog.close() }, 'Close'),
+    h('strong', null, ' Insurance read · ', entry.subject || entry.requestId), content);
+  document.body.append(dialog);
+  dialog.showModal();
+  const section = (title, text, open = false) => h('details', { open }, h('summary', null, title), h('pre', null, text));
+  async function refresh() {
+    try {
+      const d = await api('/activity?insurance=' + encodeURIComponent(entry.requestId));
+      const p = d.preview;
+      const result = d.running ? 'Running' : d.error || p?.error || (p ? p.count + ' policies · ' + p.skipped + ' skipped' : 'No reply');
+      content.replaceChildren(
+        h('p', { class: 'meta' }, [entry.requestId, d.provider, d.model, d.fallback && 'Fallback · ' + d.fallback].filter(Boolean).join(' · ')),
+        h('strong', null, result),
+        d.running ? h('button', { onclick: refresh }, 'Refresh') : '',
+        section('System instructions', d.system ?? 'No prompt captured'),
+        section('Model input · Task, email and extracted file text', d.prompt ?? 'No prompt captured', !p),
+        section('Received · Model reply', d.reply ?? 'No reply received', !!p?.error),
+        section('AJOps parse preview', [
+          'Read JSON from the first { through the last }. Require a policies array and keep object entries.',
+          'File numbers start at 1. AJOps maps each to a document ID or 0 if unmatched. Save status is unavailable here.',
+          p?.fields ?? result
+        ].join('\n\n'), !!p));
+    } catch (error) { content.textContent = error.message; }
+  }
+  refresh();
+}
 
 function transcriptView(entry) {
   const messages = entry.transcript || [];
@@ -1198,7 +1229,7 @@ function activityContent() {
       h('td', null, clock(e.t)),
       h('td', { class: 'lead' }, who, e.via && e.via !== 'primary' ? h('span', { class: 'meta' }, ' · ' + e.via) : null,
         e.purpose ? h('span', { class: 'pill purpose' }, words(e.purpose)) : null),
-      h('td', { class: 'x' }, e.purpose ? words(e.purpose) : ROUTE_NAMES[e.route] || e.route, e.channel ? h('span', { class: 'meta' }, ' · ' + e.channel) : null),
+      h('td', { class: 'x' }, e.purpose ? words(e.purpose) : ROUTE_NAMES[e.route] || e.route, e.channel ? h('span', { class: 'meta' }, ' · ' + e.channel) : null, e.subject ? h('div', { class: 'meta' }, e.subject) : null),
       h('td', { class: 'x' }, modelsUsed.length ? modelsUsed.map((m, k) => [k ? ', ' : '', h('code', null, m)]).flat() : '—', e.provider ? h('span', { class: 'meta' }, ' · ' + e.provider) : null,
         e.fallback ? h('span', { class: 'pill off', title: 'Failed first: ' + words(e.fallback) }, 'fallback') : null),
       h('td', { class: 'x' }, e.sessionId != null ? '#' + e.sessionId : e.conversation ? h('code', { title: 'Chat id (no session sent by the client)' }, e.conversation) : '—', items.length > 1 ? h('span', { class: 'meta' }, ` · ${items.length} messages`) : (e.chars != null ? h('span', { class: 'meta' }, ` · ${e.chars} chars`) : null),
@@ -1206,7 +1237,8 @@ function activityContent() {
         (items.find((x) => x.visitor) || {}).visitor ? h('div', { class: 'meta', title: 'Customer' }, (items.find((x) => x.visitor)).visitor) : null),
       h('td', null, h('span', { class: 'pill ' + (e.running ? 'off' : bad ? 'bad' : 'on') }, e.running ? 'running…' : String(e.status))),
       h('td', null, took(e.ms)),
-      h('td', { class: 'x' }, e.error ? words(e.error) + (e.host ? ` (${e.host})` : '') : (e.running ? '' : 'ok'), failed && !bad ? h('span', { class: 'meta' }, ` · ${failed} failed earlier`) : null,
+      h('td', { class: 'x' }, e.error ? words(e.error) + (e.host ? ` (${e.host})` : '') : (e.parseError || (e.policyCount != null ? e.policyCount + (e.policyCount === 1 ? ' policy' : ' policies') : e.running ? '' : 'ok')), failed && !bad ? h('span', { class: 'meta' }, ` · ${failed} failed earlier`) : null,
+        e.purpose === 'insurance' && e.route === '/v1/assistant' ? h('button', { class: 'audit-toggle', onclick: () => insuranceDetail(e) }, 'Details') : null,
         withText ? h('button', { type: 'button', class: 'audit-toggle', onclick: () => { expanded ? openActivity.delete(key) : openActivity.add(key); paintRail(); } }, expanded ? 'Hide' : 'View conversation') : null,
         e.conversationKey ? sessionButtons(e.site, e.conversationKey) : null,
         // Pre-AI filter decision (no AI call was made for it), and manual mark-as-spam for this conversation.

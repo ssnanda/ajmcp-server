@@ -2,6 +2,12 @@
 
 The admin UI has a persistent **Settings → Roadmap** checklist. Checked state and new items are stored in `DATA_DIR/settings.json`.
 
+## Insurance Activity
+
+1. [x] Trace the assistant request and AJOps parser.
+2. [x] Show the prompt, reply and policy preview per request.
+3. [ ] Verify successful, empty and malformed replies in Admin Activity after static checks.
+
 ## Unified assistant and operational integration (Dec 2026)
 
 - [x] 1. Review of AJCore, AJOps, AJMCP and the assistants
