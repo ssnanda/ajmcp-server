@@ -155,3 +155,36 @@ test('a used-up subscription is skipped until it resets, for every model and aft
   assert.deepEqual(healthView(NOW + HOUR), {});
   openHealth('');
 });
+
+test('insurance waits for the shared CLI slot and releases it after a failed spawn', async () => {
+  const config = { ...setup(), maxCliConcurrent: 1, agentTimeoutMs: 1000, queueWaitMs: 500 };
+  const order = [];
+  const ask = (id) => runCli(site, [{ role: 'user', content: id }], config, { spawnFn() {
+    order.push(id);
+    if (id === 'second') throw new Error('spawn failed');
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    setImmediate(() => {
+      child.stdout.emit('data', 'ok');
+      child.emit('close', 0);
+    });
+    return child;
+  } });
+  const pending = Promise.all([ask('first'), assert.rejects(ask('second'), /spawn failed/), ask('third')]);
+  await Promise.resolve();
+  assert.deepEqual(order, ['first']);
+  const replies = await pending;
+  assert.deepEqual(order, ['first', 'second', 'third']);
+  assert.equal(replies[2].text, 'ok');
+});
+
+test('insurance queue expiry bypasses other CLIs and preserves the API timeout', async () => {
+  const config = { ...setup(), insuranceRead: true, timeouts: { 'claude-cli': 500 } };
+  const seen = [];
+  await assert.rejects(withFallback(site, config, failing({
+    'claude-cli': 'cli_queue_timeout', nvidia: 'provider_timeout'
+  }, seen), { now: () => 0 }), /provider_timeout/);
+  assert.deepEqual(seen, [['claude-cli', 500000], ['nvidia', 580000]]);
+  assert.equal(providerChain(site, config)[0].provider, 'claude-cli');
+  clearHealth();
+});

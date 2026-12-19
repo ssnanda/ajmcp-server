@@ -106,27 +106,41 @@ export async function withFallback(site, config, call, { now = Date.now } = {}) 
   const start = now();
   const chain = providerChain(site, config, start);
   const failed = [];
+  const total = config.insuranceRead ? 580_000 : TOTAL_MS;
+  let queueError;
   const skipped = chain[0].provider !== site.provider ? `${site.provider} (${entryOf(site)?.code || 'failed'}, skipped)` : '';
   const trail = () => [skipped, ...failed.map((f) => `${f.site.provider} (${f.error.code})`)].filter(Boolean).join(' → ');
   for (const [i, candidate] of chain.entries()) {
-    const left = TOTAL_MS - (now() - start);
+    if (queueError && isCliProvider(candidate.provider)) continue;
+    const left = total - (now() - start);
     if (i > 0 && left < MIN_ATTEMPT_MS) break;
     const own = config.timeouts && (config.timeouts[candidate.model] || config.timeouts[candidate.provider]);
     const last = i === chain.length - 1;
     // A single AI keeps its normal time limit; so does one with a limit set by hand.
     const limit = chain.length === 1 || (own && i === 0) ? undefined : last ? left : Math.min(own ? own * 1000 : ATTEMPT_MS, left);
     try {
-      const reply = await call(candidate, limit ? { ...config, maxCallMs: limit } : config);
+      const limits = limit ? { ...config, maxCallMs: limit } : { ...config };
+      if (config.insuranceRead) limits.maxCallMs = Math.min(left, own ? own * 1000 : left);
+      if (isCliProvider(candidate.provider)) {
+        limits.queueWaitMs = Math.max(0, Math.min(config.insuranceRead ? 120_000 : 15_000, left - MIN_ATTEMPT_MS));
+        if (config.insuranceRead || limit) limits.requestLeftMs = left;
+      }
+      const reply = await call(candidate, limits);
       noteSuccess(candidate);
       return trail() ? { ...reply, fallback: trail(), modelFailures: failed.map((item) => publicFailure(item.site, item.error, config)) } : reply;
     } catch (error) {
       if (!error || typeof error.code !== 'string' || error.name === 'InputError') throw error;
+      if (error.code === 'cli_queue_full' || error.code === 'cli_queue_timeout') {
+        queueError = error;
+        failed.push({ site: candidate, error });
+        continue;
+      }
       noteFailure(candidate, error, now());
       failed.push({ site: candidate, error });
       if (!last) console.info(JSON.stringify({ event: 'ai_fallback', site: site.id, from: candidate.provider, error: error.code, to: chain[i + 1].provider, ...(error.limit?.until ? { until: new Date(error.limit.until).toISOString() } : {}) }));
     }
   }
-  const { error } = failed[0];
+  const { error } = failed.find(f => f.error !== queueError) || failed[0];
   error.modelFailures = failed.map((item) => publicFailure(item.site, item.error, config));
   if (failed.length > 1) error.fallback = trail();
   throw error;

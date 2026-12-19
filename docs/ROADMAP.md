@@ -2,6 +2,16 @@
 
 The admin UI has a persistent **Settings → Roadmap** checklist. Checked state and new items are stored in `DATA_DIR/settings.json`.
 
+## Insurance request handling
+
+1. [x] Queue CLI requests and distinguish local capacity errors.
+2. [x] Align insurance timeouts across AJMCP and AJOps.
+3. [x] Request JSON only for insurance extraction.
+4. [x] Check changed files and provide manual verification steps.
+5. [x] Compact timeout controls.
+
+Runtime verification is pending. Check overlapping reads, local queue expiry, API fallback and JSON extraction.
+
 ## Insurance Activity
 
 1. [x] Trace the assistant request and AJOps parser.

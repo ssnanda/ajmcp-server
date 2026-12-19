@@ -577,7 +577,7 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
       }, id);
     } finally {
       if (live) activity.end(live);
-      // Transcripts stay in the in-memory admin audit only; ordinary container logs contain metadata, never text or credentials.
+      // Container logs contain metadata only. The optional transcript export is queued below.
       if (Array.isArray(note.transcript)) note.transcript = maskSensitive(note.transcript);   // no SSN or card number is kept
       const entry = { t: new Date().toISOString(), requestId: id, method: req.method, route: logRoute, status: res.statusCode || status, ms: Date.now() - start, ...note };
       console.info(JSON.stringify({ t: entry.t, requestId: id, method: req.method, route: logRoute, status: entry.status, durationMs: entry.ms,
@@ -589,7 +589,24 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
       const quietCheck = (path === '/v1/filter/check' || path === '/v1/followups/due') && entry.status < 400;
       if ((path.startsWith('/v1/') || path === '/mcp' || isAssistantMcp || path === '/github/webhook') && !quietCheck) activity.add(entry);
       // Optional (GitHub sync › "Also save chat transcripts"): one file per conversation, batched commits.
-      if (Array.isArray(entry.transcript) && entry.transcript.length && !entry.internal) github.queueChat(entry);
+      if (entry.insurance && entry.purpose === 'insurance') {
+        const { system, prompt, reply, preview } = entry.insurance;
+        const lines = [
+          '# Insurance read', '',
+          `- Subject: ${entry.subject || '(no subject)'}`,
+          `- Request: ${entry.requestId}`,
+          `- Time: ${entry.t}`,
+          `- Assistant: ${entry.site}`,
+          `- Model: ${entry.model || 'unknown'}`,
+          `- HTTP status: ${entry.status}`,
+        ];
+        if (entry.error) lines.push(`- Error: ${entry.error}`);
+        if (preview?.error) lines.push(`- Parse error: ${preview.error}`);
+        lines.push('', '## Instructions', '', system, '', '## Input', '', prompt);
+        if (reply) lines.push('', '## Response', '', reply);
+        if (preview?.fields) lines.push('', `## Extracted policies (${preview.count})`, '', preview.fields);
+        github.queueChatFile(`chats/${entry.t.slice(0, 10)}/insurance-${id}.md`, maskSensitive(lines.join('\n')));
+      } else if (Array.isArray(entry.transcript) && entry.transcript.length && !entry.internal) github.queueChat(entry);
     }
   });
 }

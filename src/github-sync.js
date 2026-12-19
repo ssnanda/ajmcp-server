@@ -138,7 +138,12 @@ export class GitHubSync {
       const role = m.role === 'user' ? who : m.role === 'assistant' ? 'Assistant' : `Tool${m.name ? ` (${m.name})` : ''}`;
       lines.push(`**${role}:**`, '', String(m.content || '').trim(), '');
     }
-    this.chats.set(path, lines.join('\n'));
+    this.queueChatFile(path, lines.join('\n'));
+  }
+
+  queueChatFile(path, markdown) {
+    if (!this.configured || !this.settings.syncChats) return;
+    this.chats.set(path, markdown);
     if (!this.chatTimer) this.chatTimer = setTimeout(() => { this.chatTimer = null; this.serial(() => this.pushChats()); }, (this.settings.chatMinutes || 5) * 60_000);
   }
 

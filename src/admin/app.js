@@ -610,7 +610,7 @@ let tdraft = null;
 function timeoutsPanel() {
   const rows = tdraft || Object.entries(state.timeouts || {}).map(([k, v]) => [k, String(v)]);
   const list = h('datalist', { id: 'tkeys' }, [...PROVIDERS.map(([k]) => k), ...Object.values(models).flat()].map((k) => h('option', { value: k })));
-  const inputs = rows.map(([k, v]) => [h('input', { list: 'tkeys', placeholder: 'Model or provider (e.g. ollama)', value: k }), h('input', { type: 'number', min: 5, max: 600, placeholder: 'sec', value: v, style: 'width:90px' })]);
+  const inputs = rows.map(([k, v]) => [h('input', { list: 'tkeys', 'aria-label': 'Model or provider', placeholder: 'Model or provider (e.g. ollama)', value: k }), h('input', { type: 'number', min: 5, max: 600, 'aria-label': 'Timeout in seconds', placeholder: 'sec', value: v })]);
   const collect = () => inputs.map(([a, b]) => [a.value.trim(), b.value.trim()]);
   const set = Object.entries(state.timeouts || {});
   return collapsible('timeouts', 'Timeouts',
@@ -1129,7 +1129,12 @@ function insuranceDetail(entry) {
     try {
       const d = await api('/activity?insurance=' + encodeURIComponent(entry.requestId));
       const p = d.preview;
-      const result = d.running ? 'Running' : d.error || p?.error || (p ? p.count + ' policies · ' + p.skipped + ' skipped' : 'No reply');
+      const localError = {
+        busy: 'AJMCP capacity reached',
+        cli_queue_full: 'AJMCP CLI queue full',
+        cli_queue_timeout: 'Timed out waiting for an AJMCP CLI slot',
+      }[d.error];
+      const result = d.running ? 'Running' : localError || d.error || p?.error || (p ? p.count + ' policies · ' + p.skipped + ' skipped' : 'No reply');
       content.replaceChildren(
         h('p', { class: 'meta' }, [entry.requestId, d.provider, d.model, d.fallback && 'Fallback · ' + d.fallback].filter(Boolean).join(' · ')),
         h('strong', null, result),
@@ -1611,6 +1616,7 @@ const ghHistory = {};  // assistant id -> 'loading' | [{ sha, date, author, mess
 // a re-render rebuilt the inputs empty and Save then stored blank values.
 const ghDraft = {};
 function when(iso) { return iso ? new Date(iso).toLocaleString() : 'never'; }
+let githubSettingsOpen = false;
 function githubView() {
   if (!gh) api('/github').then((d) => { gh = d; if (view === 'github') render(); }).catch(() => { gh = { error: true }; });
   if (!gh || gh.error) return [h('h2', null, 'GitHub sync'), h('p', { class: 'muted' }, gh ? 'Could not load.' : 'Loading…')];
@@ -1628,71 +1634,78 @@ function githubView() {
   const poll = choose(gh.pollMinutes ?? 15, [[0, 'Off'], [5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']]);
   const chatEvery = choose(gh.chatMinutes ?? 5, [[5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']]);
   const st = gh.status || {};
-  const lastLine = (label, text) => h('p', { class: 'muted', style: 'margin:0 0 8px 22px;font-size:12px' }, `${label}: ${text}`);
+  const lastLine = (label, text) => h('p', { class: 'muted', style: 'margin:4px 0 0;font-size:12px' }, `${label}: ${text}`);
   const lastPush = st.lastPush ? `${when(st.lastPush.at)} · ${st.lastPush.committed ? `commit ${st.lastPush.commit}, ${st.lastPush.files} file${st.lastPush.files === 1 ? '' : 's'}` : 'nothing to save'}` : 'never';
   const pullSource = { manual: 'Pull all', check: 'automatic check', webhook: 'webhook' };
   const lastPull = st.lastPull ? `${when(st.lastPull.at)} (${pullSource[st.lastPull.source] || 'Pull all'}${st.lastPull.all === false ? ', some assistants' : ', all assistants'}) · ${(st.lastPull.imported || []).length ? `updated ${st.lastPull.imported.join(', ')}` : 'nothing new'}${(st.lastPull.created || []).length ? ` · new ${st.lastPull.created.join(', ')}` : ''}` : 'never';
-  const save = h('form', { onsubmit: (e) => {
+  const syncAction = (fn) => run(async () => {
+    try {
+      notice = { githubSync: true, kind: 'ok', text: await fn() };
+    } catch (e) {
+      if (e.message !== 'signed out') notice = { githubSync: true, kind: 'err', text: e.message };
+    }
+  });
+  const save = h('form', { id: 'github-settings', class: 'gh-settings', onsubmit: (e) => {
     e.preventDefault();
     const body = { repo: repo.value.trim(), branch: branch.value.trim() || 'main', pushOnSave: push.checked, pullOnWebhook: pull.checked, syncChats: chats.checked, pollMinutes: Number(poll.value), chatMinutes: Number(chatEvery.value) };
     if (token.value.trim()) body.token = token.value.trim();
-    if (!body.repo) { notice = { kind: 'err', text: 'Enter the repository, e.g. ssnanda/ajmcp-assistants or its GitHub URL.' }; render(); return; }
-    if (!gh.tokenSet && !body.token) { notice = { kind: 'err', text: 'Paste the access token (see "Which token to create").' }; render(); return; }
-    run(async () => {
+    if (!body.repo) { notice = { githubSync: true, kind: 'err', text: 'Enter the repository, e.g. ssnanda/ajmcp-assistants or its GitHub URL.' }; render(); return; }
+    if (!gh.tokenSet && !body.token) { notice = { githubSync: true, kind: 'err', text: 'Paste the access token (see "Which token to create").' }; render(); return; }
+    syncAction(async () => {
       gh = await api('/github', 'PUT', body);
       for (const k of Object.keys(ghDraft)) delete ghDraft[k];
       if (!gh.repo || !gh.tokenSet) throw new Error('Not saved: repository or token missing');
-    }, 'GitHub sync saved');
+      return 'GitHub sync saved';
+    });
   } },
-    h('div', { class: 'row' }, field('Repository (owner/repo or GitHub URL)', repo), field('Branch', branch)),
-    field('Access token', token),
-    h('details', null, h('summary', null, 'Which token to create'),
+    h('div', null, colHead('Connection'),
+      field('Repository or GitHub URL', repo), field('Branch', branch),
+      field('Access token', token),
+      h('details', null, h('summary', null, 'Which token to create'),
       h('ul', null,
         h('li', null, 'GitHub › Settings › Developer settings › Personal access tokens › Fine-grained tokens › Generate new token.'),
         h('li', null, 'Repository access: Only select repositories › ', h('code', null, gh.repo || 'owner/repo'), '.'),
         h('li', null, 'Repository permissions: Contents › Read and write. Metadata › Read-only is added automatically.'),
         h('li', null, 'Everything else: No access (no Webhooks, no account permissions).'),
-        h('li', null, 'Expiration: your choice (e.g. 90 days). When it expires, a github 401 error appears here; paste a new token in this field.'))),
-    // Grouped by direction so each timer and its "last ran" line sit under the switch they belong to. "Apply changes
-    // made in GitHub" gates both the webhook and the periodic check (GitHubSync.tick / handleWebhook read pullOnWebhook).
-    h('div', { class: 'row' },
+        h('li', null, 'Expiration: your choice (e.g. 90 days). When it expires, a github 401 error appears here; paste a new token in this field.')))),
       h('div', null,
         colHead('Send to GitHub'),
         check(push, 'Save assistant edits made here to GitHub'),
-        lastLine('Last saved', lastPush),
         check(chats, 'Save chat transcripts to GitHub (customer data)'),
         field('Upload new chat transcripts every', chatEvery),
-        gh.syncChats ? lastLine('Last upload', st.lastChats ? `${when(st.lastChats.at)} · ${st.lastChats.files} file${st.lastChats.files === 1 ? '' : 's'}` : 'none yet') : null),
+      ),
       h('div', null,
         colHead('Get from GitHub'),
         check(pull, 'Apply assistant changes made in GitHub (e.g. by ChatGPT)'),
         field('Look for assistant changes every', poll),
         lastLine('Last looked', st.lastPoll ? `${when(st.lastPoll.at)} · ${st.lastPoll.pulled ? 'changes found' : 'no changes'}` : 'not yet'),
-        lastLine('Last pulled', lastPull),
-        h('p', { class: 'muted', style: 'margin:4px 0 0' }, 'With the GitHub webhook (below) changes arrive within seconds; this check is the fallback.'))),
-    h('button', { type: 'submit' }, 'Save'));
-  const actions = h('div', { class: 'row' },
-    h('button', { type: 'button', onclick: () => run(async () => { const r = await api('/github/push-all', 'POST'); gh = r; if (!r.ok) throw new Error(r.error); }, 'Pushed') }, 'Push all to GitHub'),
-    h('button', { type: 'button', onclick: () => run(async () => { const r = await api('/github/pull-all', 'POST'); gh = r; if (!r.ok) throw new Error(r.error); }, 'Pulled') }, 'Pull all from GitHub'),
-    gh.syncChats ? h('button', { type: 'button', title: 'Send chat transcripts waiting for the timer now', onclick: () => run(async () => { const r = await api('/github/push-chats', 'POST'); gh = r; if (!r.ok) throw new Error(r.error); notice = { kind: 'ok', text: r.files ? `Pushed ${r.files} chat transcript${r.files === 1 ? '' : 's'}` : 'No chat transcripts waiting' }; }) }, 'Push chats to GitHub') : null);
+      ));
+  const actions = h('div', { class: 'row gh-actions' },
+    h('div', null, h('button', { type: 'button', onclick: () => syncAction(async () => { const r = await api('/github/push-all', 'POST'); if (!r.ok) throw new Error(r.error); gh = r; return 'Pushed'; }) }, 'Push all to GitHub'), lastLine('Last saved', lastPush)),
+    h('div', null, h('button', { type: 'button', onclick: () => syncAction(async () => { const r = await api('/github/pull-all', 'POST'); if (!r.ok) throw new Error(r.error); gh = r; return 'Pulled'; }) }, 'Pull all from GitHub'), lastLine('Last pulled', lastPull)),
+    gh.syncChats ? h('div', null, h('button', { type: 'button', title: 'Send chat transcripts waiting for the timer now', onclick: () => syncAction(async () => { const r = await api('/github/push-chats', 'POST'); if (!r.ok) throw new Error(r.error); gh = r; return r.files ? `Pushed ${r.files} chat transcript${r.files === 1 ? '' : 's'}` : 'No chat transcripts waiting'; }) }, 'Push chats to GitHub'), lastLine('Last upload', st.lastChats ? `${when(st.lastChats.at)} · ${st.lastChats.files} file${st.lastChats.files === 1 ? '' : 's'}` : 'none yet')) : null);
   const webhook = h('div', { class: 'acct' },
     field('Webhook URL (GitHub › repo Settings › Webhooks › Add: content type application/json, push events)', h('code', null, gh.webhookUrl)), copyButton(gh.webhookUrl),
     h('p', null, gh.webhookSet ? 'Webhook secret is set.' : 'No webhook secret yet.'),
     h('button', { type: 'button', onclick: () => run(async () => { const r = await api('/github/secret', 'POST'); gh = r; notice = { kind: 'ok', text: 'Paste this secret into the GitHub webhook (shown once):', secret: r.secret }; }) }, gh.webhookSet ? 'Replace webhook secret' : 'Create webhook secret'));
   return [h('h2', null, 'GitHub sync'),
-    h('div', { class: 'acct' }, save),
     actions,
+    notice?.githubSync && notice.text !== st.lastError
+      ? h('div', { class: 'notice ' + notice.kind, role: notice.kind === 'err' ? 'alert' : 'status' }, notice.text) : null,
     st.lastError ? h('div', { class: 'notice err' }, st.lastError) : null,
     (st.rejected || []).length ? h('div', { class: 'notice err' }, 'Rejected from GitHub: ' + st.rejected.map((r) => `${r.id} (${words(r.error)})`).join(', ')) : null,
     (st.unknownFolders || []).length ? h('div', { class: 'notice' }, 'Folders with no matching assistant (create it here first): ' + st.unknownFolders.join(', ')) : null,
-    h('h3', null, 'Versions'), versionsPanel(),
-    h('h3', null, 'Webhook'), webhook,
+    h('details', { class: 'gh-config', open: githubSettingsOpen || !gh.repo || !gh.tokenSet,
+      ontoggle: (e) => { if (e.target.isConnected) githubSettingsOpen = e.target.open; } },
+      h('summary', null, 'Sync settings', gh.repo ? ' · ' + gh.repo + ' · ' + gh.branch : ''),
+      save, h('button', { type: 'submit', form: 'github-settings', class: 'primary' }, 'Save settings')),
+    versionsPanel(webhook),
     h('details', null, h('summary', null, 'How it works'),
       h('p', null, 'One folder per assistant (<id>/), the same files as an export. Changes saved in AJMCP are committed a few seconds later; pushes to the branch are imported after validation (a folder is the whole assistant, including all manual knowledge). A package that fails validation is rejected and the assistant is left as it was. A new folder (e.g. one ChatGPT creates) becomes a new assistant with no website connection until you create a token for it under Access.'))];
 }
 
-function versionsPanel() {
-  if (!gh || !gh.repo || !gh.tokenSet) return h('p', { class: 'muted' }, 'Save the repository and token first.');
+function versionsPanel(webhook) {
+  if (!gh || !gh.repo || !gh.tokenSet) return h('div', null, h('p', { class: 'muted' }, 'Save the repository and token first.'), h('h3', null, 'Webhook'), webhook);
   if (!ghTags) api('/github/tags').then((d) => { ghTags = d.ok ? d.tags : { error: d.error }; if (view === 'github') render(); }).catch(() => { ghTags = { error: 'could not load' }; });
   const today = new Date().toISOString().slice(0, 10);
   const name = h('input', { value: ghDraft.tagName ?? `v${today}`, maxlength: 100, oninput: (e) => { ghDraft.tagName = e.target.value; } });
@@ -1725,9 +1738,12 @@ function versionsPanel() {
         : 'No commits yet.')) : null];
   }).flat().filter(Boolean);
   const perAssistant = rows.length ? h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Assistant'), h('th', null, 'Version'), h('th', null, ''))), h('tbody', null, ...rows)) : null;
-  return h('div', { class: 'acct' }, perAssistant, h('h4', null, 'Repo tags'), form, list,
+  return h('div', { class: 'gh-versions' },
+    h('div', null, h('h3', null, 'Versions'), perAssistant),
+    h('div', null, h('h3', null, 'Repo tags'), form, list,
     h('details', null, h('summary', null, 'About versions'),
-      h('p', null, 'A tag marks the repo as it is now (every assistant), so you can go back to it on GitHub. Changes still waiting to be committed are pushed first. Tag names: letters, numbers, dots, dashes, slashes, e.g. v2026-11-20 or ncllcagents-v3.')));
+      h('p', null, 'A tag marks the repo as it is now (every assistant), so you can go back to it on GitHub. Changes still waiting to be committed are pushed first. Tag names: letters, numbers, dots, dashes, slashes, e.g. v2026-11-20 or ncllcagents-v3.')),
+    h('h3', null, 'Webhook'), webhook));
 }
 
 async function signOut() {
@@ -1759,7 +1775,7 @@ function render() {
   const body = dashboard();
   app.replaceChildren(...[
     topbar(),
-    notice ? h('div', { class: 'notice ' + notice.kind }, notice.text, notice.secret ? h('div', { class: 'secret' }, notice.secret) : null, notice.secret ? copyButton(notice.secret) : null) : null,
+    notice && !(notice.githubSync && view === 'github' && gh && !gh.error) ? h('div', { class: 'notice ' + notice.kind }, notice.text, notice.secret ? h('div', { class: 'secret' }, notice.secret) : null, notice.secret ? copyButton(notice.secret) : null) : null,
     !state.storage ? h('div', { class: 'notice err' }, 'No persistent storage: changes cannot be saved.') : null,
     ...body
   ].filter(Boolean));

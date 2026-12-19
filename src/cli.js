@@ -91,6 +91,28 @@ function failure(text, detail) {
 }
 
 let active = 0;
+const waiting = new Set();
+
+// Hand the slot directly to the oldest waiter, including after a spawn failure.
+function releaseSlot() {
+  const next = waiting.values().next().value;
+  if (!next) { active -= 1; return; }
+  waiting.delete(next);
+  next();
+}
+
+function acquireSlot(config) {
+  if (active < (config.maxCliConcurrent ?? 2)) { active += 1; return Promise.resolve(); }
+  if (waiting.size >= (config.maxConcurrent || 6)) throw new CliError('cli_queue_full', 503);
+  return new Promise((resolve, reject) => {
+    const ready = () => { clearTimeout(timer); resolve(); };
+    const timer = setTimeout(() => {
+      waiting.delete(ready);
+      reject(new CliError('cli_queue_timeout', 503));
+    }, config.queueWaitMs ?? 15000);
+    waiting.add(ready);
+  });
+}
 
 /**
  * Names the common CLI failures so callers see why (the bare `cli_failed` hid an expired login for days).
@@ -113,10 +135,9 @@ const NOTICE = /^(Claude AI usage limit reached|You['’]ve hit your [\w\s-]{0,2
  * One model call through a CLI. The prompt goes through stdin (no argv size limit); stderr is never
  * returned, only a short tail when `debug` is set (admin test button).
  */
-export function runCli(site, messages, config, { spawnFn = spawn, debug = false } = {}) {
+export async function runCli(site, messages, config, { spawnFn = spawn, debug = false } = {}) {
   const binary = CLI_PROVIDERS[site.provider];
   if (!binary) throw new CliError('unknown_cli', 400);
-  if (active >= config.maxCliConcurrent) throw new CliError('busy', 503);
   const model = site.model && !/^SET_SUPPORTED/.test(site.model) ? site.model : '';
   const system = site.systemPrompt || '';
   let args; let prompt;
@@ -144,13 +165,26 @@ export function runCli(site, messages, config, { spawnFn = spawn, debug = false 
     if (model) args.push('-m', model);
     prompt = buildPrompt(site.assistant ? system : withRole(system), messages, Boolean(site.assistant));
   }
-  active += 1;
+  const queuedAt = Date.now();
+  await acquireSlot(config);
+  try {
+    const remaining = (config.requestLeftMs ?? Infinity) - (Date.now() - queuedAt);
+    if (remaining <= 0) throw new CliError('cli_queue_timeout', 503);
+    const duration = timeoutMs(config, site.provider, model, config.agentTimeoutMs);
+    return await invokeCli(site, binary, args, prompt, config, spawnFn, debug, model,
+      Math.min(remaining, duration));
+  } finally {
+    releaseSlot();
+  }
+}
+
+function invokeCli(site, binary, args, prompt, config, spawnFn, debug, model, duration) {
   return new Promise((resolve, reject) => {
     let settled = false;
-    const finish = (fn, value) => { if (settled) return; settled = true; clearTimeout(timer); active -= 1; fn(value); };
+    const finish = (fn, value) => { if (settled) return; settled = true; clearTimeout(timer); fn(value); };
     const child = spawnFn(binary, args, { shell: false, cwd: config.agentWorkspace, env: cliEnv(config, binary), stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = ''; let stderr = ''; let exceeded = false; let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeoutMs(config, site.provider, model, config.agentTimeoutMs));
+    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, duration);
     child.stdout?.on('data', (chunk) => { stdout += chunk.toString('utf8'); if (stdout.length > 65536) { exceeded = true; child.kill('SIGKILL'); } });
     // The end of stderr is kept to name known failures (the error comes last); its text is returned only with `debug`.
     child.stderr?.on('data', (chunk) => { stderr = (stderr + chunk.toString('utf8')).slice(-8000); });

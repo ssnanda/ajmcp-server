@@ -40,7 +40,7 @@ export function validateAssistantRequest(body, config) {
   return { messages: cleanMessages, tools: cleanTools, context };
 }
 
-export function buildAssistantPrompt({ messages, tools, context }) {
+export function buildAssistantPrompt({ messages, tools, context }, insuranceRead = false) {
   const toolText = tools.length
     ? tools.map((t) => `- ${t.name}: ${t.description} Arguments (JSON schema): ${t.parameters}`).join('\n')
     : '(no tools)';
@@ -49,7 +49,7 @@ export function buildAssistantPrompt({ messages, tools, context }) {
     if (m.role === 'assistant') return `Assistant: ${m.content}`;
     return `Tool result (${m.name}): ${m.content}`;
   }).join('\n\n');
-  const protocol = tools.length
+  const protocol = insuranceRead ? 'Return only one JSON object with a policies array. No Markdown or commentary.' : tools.length
     ? 'To call a tool, reply with ONLY one JSON object, no other text: {"tool":"<tool name>","arguments":{...}}. Call one tool at a time. When you have what you need, or no tool is needed, reply with plain text for the user.'
     : 'Reply with plain text for the user.';
   return `Available tools:\n${toolText}\n\n${context ? `Site context: ${context}\n\n` : ''}Conversation so far:\n\n${turns}\n\n${protocol}`;
@@ -87,13 +87,14 @@ export function parseAssistantOutput(text, toolNames) {
 
 export async function runAssistantTurn(site, body, config, fetchFn, audit) {
   const request = validateAssistantRequest(body, config);
-  const prompt = buildAssistantPrompt(request);
+  const insuranceRead = body.task === true && (body.purpose === 'insurance' || audit?.purpose === 'insurance');
+  const prompt = buildAssistantPrompt(request, insuranceRead);
   const assistantSite = { ...site, assistant: true, systemPrompt: body.task === true ? taskRole(site, body.ownInstructions === true) : ASSISTANT_ROLE };
   if (audit) {
     audit.subject = request.messages[0].content.match(/^Subject: (.+)$/m)?.[1]?.slice(0, 120);
     audit.insurance = { system: bounded(assistantSite.systemPrompt), prompt: bounded(prompt) };
   }
-  const reply = await generateReply(assistantSite, [{ role: 'user', content: prompt }], { ...config, maxMessageChars: config.maxAssistantChars + 20000 }, fetchFn);
+  const reply = await generateReply(assistantSite, [{ role: 'user', content: prompt }], { ...config, insuranceRead, maxMessageChars: config.maxAssistantChars + 20000 }, fetchFn);
   const output = parseAssistantOutput(reply.text, request.tools.map((t) => t.name));
   if (audit) {
     audit.insurance.reply = bounded(reply.text);

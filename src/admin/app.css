@@ -344,3 +344,21 @@ code, .command { overflow-wrap: anywhere; }
 .insurance-detail details { margin-top: 10px; padding: 10px; background: var(--field); }
 .insurance-detail summary { cursor: pointer; font-weight: 600; }
 .insurance-detail pre { white-space: pre-wrap; font-size: 13px; line-height: 1.5; }
+
+/* GitHub sync */
+.gh-config { padding: 8px 0; border-block: 1px solid var(--line); overflow-wrap: anywhere; }
+.gh-config summary { cursor: pointer; }
+.gh-settings, .gh-versions { display: grid; gap: 16px; align-items: start; margin: 10px 0; }
+.gh-settings { grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
+.gh-versions { grid-template-columns: repeat(auto-fit, minmax(min(100%, 430px), 1fr)); }
+.gh-versions > div { min-width: 0; overflow-x: auto; overflow-wrap: anywhere; }
+.gh-settings p, .gh-versions p { margin: 6px 0; }
+.gh-versions h3 { margin: 0 0 8px; }
+.gh-versions button { min-height: 30px; padding: 4px 10px; }
+.gh-actions button { width: 100%; }
+.gh-versions .tbl td { padding: 3px 6px; vertical-align: middle; }
+
+.controls > .card { min-width: 0; }
+.controls .mrow { display: grid; grid-template-columns: minmax(0, 1fr) 74px auto; gap: 6px; margin-bottom: 6px; }
+.controls .mrow input { min-width: 0; }
+.controls .mrow button { padding-inline: 8px; }
