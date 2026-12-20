@@ -86,7 +86,7 @@ async function loadUsage(only = '') {
   }
   if (!only) usageLoading = false;
   // Not while a field is being filled in: a redraw would drop what was typed.
-  if (state && !app.querySelector('.slot-picked') && (only || !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || ''))) render();
+  if (state && !app.querySelector('.slot-picked, .slot-pop:not([hidden])') && (only || !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || ''))) render();
 }
 const limitName = (w) => ({ weekly: 'Week', '5h': '5 hours' }[w] || w);
 const shortTime = (ms) => new Date(ms).toLocaleString([], { ...(new Date(ms).toDateString() === new Date().toDateString() ? {} : { month: 'short', day: 'numeric' }), hour: 'numeric', minute: '2-digit' });
@@ -562,10 +562,10 @@ function isSetUp(key) {
 setInterval(async () => {
   const bar = app.querySelector('.controls .master');
   const before = state?.master;
-  if (!before || !bar || document.hidden || bar.querySelector('input:focus, select:focus, .slot-picked')) return;
+  if (!before || !bar || document.hidden || bar.querySelector('input:focus, select:focus, .slot-picked, .slot-pop:not([hidden])')) return;
   try {
     const latest = await api('/master');
-    if (state?.master !== before || !bar.isConnected || bar.querySelector('input:focus, select:focus, .slot-picked')) return;
+    if (state?.master !== before || !bar.isConnected || bar.querySelector('input:focus, select:focus, .slot-picked, .slot-pop:not([hidden])')) return;
     if (JSON.stringify(before) === JSON.stringify(latest)) return;
     state.master = latest;
     for (const [key, value] of Object.entries(latest.usage || {})) usage[key] = { value, tried: Date.now() };
@@ -577,31 +577,33 @@ setInterval(async () => {
 
 function masterBar() {
   const m = state.master || { provider: '', models: {}, sites: [] };
-  const expanded = openSection === 'master';
-  const toggle = () => {
-    openSection = expanded ? null : 'master';
-    if (!expanded) closeTimeouts();
-    const panel = masterBar();
-    card.replaceWith(panel);
-    panel.querySelector('.master-toggle').focus();
-  };
-  const row = fallbackRow(m, expanded);
   const sites = m.sites || [];
   const switched = sites.filter((s) => s.own !== s.running).length;
-  const heading = h('button', { type: 'button', class: 'master-toggle', 'aria-expanded': String(expanded), onclick: toggle,
-    title: (expanded ? 'Collapse' : 'Expand') + (m.provider ? ` · ${sites.length} on ${m.label}` + (switched ? ` · ${switched} switched` : '') : '') },
-    h('strong', null, 'MASTER SWITCH'), expanded ? null : row);
-  const card = h('section', { class: 'card master' + (m.provider ? ' is-on' : '') },
-    h('div', { class: 'mhead' }, heading, expanded ? row : null));
-  return card;
+  return h('section', { class: 'card master' + (m.provider ? ' is-on' : '') },
+    h('strong', { title: m.provider ? `${sites.length} on ${m.label}` + (switched ? ` · ${switched} switched` : '') : null }, 'MASTER SWITCH'),
+    ...masterRow(m));
 }
+
+/** Closes an open block menu. Blur first, so a typed model is saved. */
+function closeSlotMenu(except) {
+  app.querySelectorAll('.slot-pop:not([hidden])').forEach(pop => {
+    if (pop === except) return;
+    if (pop.contains(document.activeElement)) document.activeElement.blur();
+    pop.hidden = true;
+    pop.parentElement.querySelector('.slot-label').setAttribute('aria-expanded', 'false');
+  });
+}
+document.addEventListener('pointerdown', (e) => {
+  if (!e.target.closest?.('.master-slot.has-menu')) closeSlotMenu();
+});
 
 function masterOrder(m) {
   return [m.provider, ...(m.fallback || []).filter(key => key !== m.provider)];
 }
 
-/** Fallback order: 1 = what the switch is set to, then who takes over, in order. Every change saves at once. */
-function fallbackRow(m, expanded) {
+/** Order: 1 = what the switch is set to, then who takes over. Drag to reorder; click a block for its model, move and remove.
+ * Every change saves at once. */
+function masterRow(m) {
   const name = (key) => (MASTER_CHOICES.find(([k]) => k === key) || [0, key])[1];
   const live = masterOrder(m);
   const preferred = masterOrder(m.preferred || m);
@@ -622,10 +624,10 @@ function fallbackRow(m, expanded) {
     if (key === m.provider && key === 'ollama' && !(state.ollama && state.ollama.tunnelConnected)) return h('span', { class: 'pill off' }, 'Disconnected');
     if (!isSetUp(key)) return h('span', { class: 'pill off' }, 'Login needed');
     const u = usageLeft(key);
-    return [u && leftPill(u.left, `${u.left}%`, u.title),
+    return [u && h('span', { title: u.title }, `${u.left}%`),
       key === 'nvidia' && m.nvidiaBackup ? h('span', { class: 'pill off', title: `NVIDIA limits each model by itself. At its limit: ${m.nvidiaBackup}` }, 'backup') : null];
   };
-  // Model field, opened by a block's ▾. The list loads on first focus.
+  // Model field in a block's menu. The list loads on first focus.
   const modelBox = (key) => {
     const provider = MASTER_PROVIDER[key];
     const list = h('datalist', { id: 'fbmodels-' + key });
@@ -638,33 +640,26 @@ function fallbackRow(m, expanded) {
     });
     pick.addEventListener('change', () => {
       const value = pick.value.trim();
-      if (value !== (m.models[key] || '')) run(async () => { state.master = await api('/master', 'PUT', { provider: m.provider, models: { ...m.models, [key]: value } }); await refresh(); }, `${name(key)} model saved`);
+      const before = m.models;
+      if (value === (before[key] || '')) return;
+      m.models = { ...before, [key]: value }; // a move clicked right after typing must send this model too
+      run(async () => {
+        try { state.master = await api('/master', 'PUT', { provider: m.provider, models: m.models }); } catch (e) { m.models = before; throw e; }
+        await refresh();
+      }, `${name(key)} model saved`);
     });
-    const pop = h('span', { class: 'model-pop', hidden: true }, pick, list);
-    const show = (open) => { pop.hidden = !open; button.setAttribute('aria-expanded', String(open)); if (open) pick.focus(); };
-    const button = h('button', { type: 'button', class: 'fbtn', 'aria-expanded': 'false', 'aria-label': `${name(key)} model`,
-      title: 'Model · ' + (m.models[key] || blankModel(m.defaults[key])),
-      onmousedown: e => e.preventDefault(), // keeps focus in an open field, so the click closes it
-      onclick: () => show(pop.hidden) }, '▾');
-    pick.addEventListener('blur', () => show(false));
-    pick.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); show(false); button.focus(); } });
-    return [button, pop];
+    return [pick, list];
   };
-  if (!expanded) return h('span', { class: 'seg' }, live.map((key, i) => {
-    const u = key && usageLeft(key);
-    return h('span', { class: i ? 'ranked' : 'on', title: u ? u.title : null }, (i + 1) + ' ' + name(key) + (u ? ` ${u.left}%` : ''));
-  }));
 
   const rest = MASTER_CHOICES.filter(([key]) => key && !preferred.includes(key) && !m.disabled?.includes(key) && isSetUp(key));
-  const row = h('div', { class: 'master-slots' });
+  const row = h('div', { class: 'master-order' });
   const temporary = preferred.join() !== live.join();
   let picked = null;
   const clear = () => {
     picked = null;
     row.querySelectorAll('.slot-picked,.drop-here').forEach(el => el.classList.remove('slot-picked', 'drop-here'));
   };
-  const place = (index) => {
-    const key = picked;
+  const move = (key, index) => {
     clear();
     if (!key || preferred[index] === key) return;
     const next = preferred.filter(p => p !== key);
@@ -672,48 +667,57 @@ function fallbackRow(m, expanded) {
     next.splice(index, 0, key);
     save(next);
   };
-  function slot(key, index) {
-    const ranked = index >= 0;
-    const box = h('span', { class: 'master-slot' + (ranked ? '' : ' spare') });
-    const pick = () => { clear(); picked = key; box.classList.add('slot-picked'); };
+  // A block with a menu: click opens it, a second click, Esc or a click elsewhere closes it.
+  const withMenu = (box, label, ...items) => {
+    const pop = h('span', { class: 'slot-pop', hidden: true }, ...items);
+    label.setAttribute('aria-expanded', 'false');
+    label.addEventListener('click', () => {
+      const open = pop.hidden;
+      closeSlotMenu();
+      pop.hidden = !open;
+      label.setAttribute('aria-expanded', String(open));
+    });
+    box.classList.add('has-menu');
+    box.append(label, pop);
+    return box;
+  };
+  const item = (text, onclick) => h('button', { type: 'button', onclick: () => { closeSlotMenu(); onclick(); } }, text);
+
+  preferred.forEach((key, index) => {
+    const box = h('span', { class: 'master-slot' + (index ? '' : ' first') });
     const label = h('button', { type: 'button', class: 'slot-label', draggable: key ? 'true' : 'false',
-      title: key ? 'Drag or select ' + name(key) + ', then choose a slot' : 'Drop a provider here to enable the switch',
-      onclick: () => {
-        if (picked && ranked) place(index);
-        else if (picked === key) clear();
-        else if (key) pick();
-      },
+      title: key ? 'Drag to reorder · click for options · Model: ' + (m.models[key] || blankModel(m.defaults[key])) : 'Drop a provider here to turn the switch on',
       ondragstart: e => {
         if (!key) return;
-        pick();
+        closeSlotMenu();
+        picked = key;
+        box.classList.add('slot-picked');
         e.dataTransfer.effectAllowed = 'move';
         e.dataTransfer.setData('text/plain', key);
       },
       ondragend: clear
-    }, ranked ? h('b', null, String(index + 1)) : null, name(key));
-    box.append(label);
-    if (ranked && key) box.append(...[status(key)].flat().filter(Boolean), ...modelBox(key));
-    if (ranked) {
-      box.addEventListener('dragover', e => {
-        if (!picked) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'move';
-        box.classList.add('drop-here');
-      });
-      box.addEventListener('dragleave', e => { if (!box.contains(e.relatedTarget)) box.classList.remove('drop-here'); });
-      box.addEventListener('drop', e => { e.preventDefault(); place(index); });
-    }
-    if (index > 0) box.append(h('button', { type: 'button', class: 'fbtn', title: 'Remove ' + name(key),
-      onclick: () => save(preferred.filter(p => p !== key)) }, '×'));
-    if (!ranked) box.append(h('button', { type: 'button', class: 'fbtn', title: 'Add ' + name(key),
-      onclick: () => save([...preferred, key]) }, '+'));
+    }, (index + 1) + ' ' + name(key), ...(key ? [status(key)].flat() : []));
+    if (key) withMenu(box, label,
+      h('span', { class: 'meta' }, 'Model'), ...modelBox(key),
+      index ? item('← Move left', () => move(key, index - 1)) : null,
+      index < preferred.length - 1 ? item('Move right →', () => move(key, index + 1)) : null,
+      index ? item('Remove', () => save(preferred.filter(p => p !== key))) : null);
+    else box.append(label);
+    box.addEventListener('dragover', e => {
+      if (!picked) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      box.classList.add('drop-here');
+    });
+    box.addEventListener('dragleave', e => { if (!box.contains(e.relatedTarget)) box.classList.remove('drop-here'); });
+    box.addEventListener('drop', e => { e.preventDefault(); move(picked, index); });
     row.append(box);
-  }
-  preferred.forEach(slot);
-  if (preferred[0]) row.append(h('button', { type: 'button', class: 'per-assistant', onclick: () => save(['', ...preferred]) }, 'Per assistant'));
-  rest.forEach(([key]) => slot(key, -1));
-  if (temporary) row.append(h('span', { class: 'live-order', title: 'Running order now: ' + live.map((key, i) => (i + 1) + ' ' + name(key)).join(' · ') }, 'Live · ' + name(live[0])));
-  return row;
+  });
+  const adds = [...rest.map(([key]) => item(name(key), () => save([...preferred, key]))),
+    preferred[0] ? item('Per assistant (switch off)', () => save(['', ...preferred])) : null].filter(Boolean);
+  if (adds.length) row.append(withMenu(h('span', { class: 'master-slot' }),
+    h('button', { type: 'button', class: 'slot-label', title: 'Add a provider or turn the switch off', 'aria-label': 'Add a provider or turn the switch off' }, '+'), ...adds));
+  return [row, temporary ? h('span', { class: 'live-order', title: 'Running order now: ' + live.map((key, i) => (i + 1) + ' ' + name(key)).join(' · ') }, 'Live · ' + name(live[0])) : null];
 }
 
 function quickStatus() {
@@ -762,16 +766,6 @@ function sitesTab() {
 
 let openSection = null; // Only one dashboard control can be expanded.
 
-function closeMaster() {
-  const master = app.querySelector('.controls .master');
-  if (master && master.querySelector('.master-toggle[aria-expanded="true"]')) {
-    const restoreFocus = master.contains(document.activeElement);
-    const panel = masterBar();
-    master.replaceWith(panel);
-    if (restoreFocus) panel.querySelector('.master-toggle').focus();
-  }
-}
-
 function closeTimeouts() {
   const timeouts = app.querySelector('.controls details.fold[open]');
   if (timeouts) {
@@ -791,7 +785,6 @@ function collapsible(id, title, summary, ...children) {
     if (!d.isConnected) return;
     if (d.open) {
       openSection = id;
-      closeMaster();
     } else if (openSection === id) {
       openSection = null;
     }
@@ -1489,7 +1482,9 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || e.isComposing || document.querySelector('dialog[open]')) return;
   if (activity.pinned) setRailOpen(false);
   openSection = null;
-  closeMaster();
+  const menu = app.querySelector('.slot-pop:not([hidden])');
+  closeSlotMenu();
+  menu?.parentElement?.querySelector('.slot-label').focus();
   closeTimeouts();
 });
 
