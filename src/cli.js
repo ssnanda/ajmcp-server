@@ -164,6 +164,14 @@ export async function runCli(site, messages, config, { spawnFn = spawn, debug = 
     if (model) args.push('--model', model);
     args.push('--system-prompt', site.assistant ? system : withRole(system));
     prompt = buildPrompt('', messages, Boolean(site.assistant));
+    if (config.visionPages) {
+      args[args.indexOf('--output-format') + 1] = 'stream-json';
+      args.push('--input-format', 'stream-json', '--verbose');
+      prompt = JSON.stringify({ type: 'user', message: { role: 'user', content: [
+        ...config.visionPages.map(data => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } })),
+        { type: 'text', text: prompt }
+      ] } }) + '\n';
+    }
   } else if (binary === 'agy') {
     // Headless print mode: the prompt is an argument (no stdin form for a single prompt); --sandbox restricts the terminal,
     // and a headless run has no approval prompts, so any tool action that needs approval is denied.
@@ -192,6 +200,18 @@ export async function runCli(site, messages, config, { spawnFn = spawn, debug = 
     const remaining = (config.requestLeftMs ?? Infinity) - (Date.now() - queuedAt);
     if (remaining <= 0) throw new CliError('cli_queue_timeout', 503);
     const duration = timeoutMs(config, site.provider, model, config.agentTimeoutMs);
+    if (binary === 'codex' && config.visionPages) {
+      // Private per-invocation workspace, cleaned by the same finally block as Muse.
+      try {
+        cwd = mkdtempSync(join(config.agentWorkspace, 'insurance-'));
+        for (const [i, data] of config.visionPages.entries()) {
+          const path = join(cwd, 'page-' + i + '.jpg');
+          writeFileSync(path, Buffer.from(data, 'base64'), { mode: 0o600 });
+          args.push('--image', path);
+        }
+        args.push('-');
+      } catch { throw new CliError('storage_unavailable', 503); }
+    }
     if (binary === 'muse') {
       // The prompt goes in by file (too long for an argument, and arguments are visible to other processes). Each run has
       // its own folder, so it sees no other run's text.
@@ -214,9 +234,10 @@ function invokeCli(site, binary, args, prompt, config, spawnFn, debug, model, du
     let settled = false;
     const finish = (fn, value) => { if (settled) return; settled = true; clearTimeout(timer); fn(value); };
     const child = spawnFn(binary, args, { shell: false, cwd: config.agentWorkspace, env: cliEnv(config, binary), stdio: ['pipe', 'pipe', 'pipe'] });
+    const stream = binary === 'claude' && config.visionPages;
     let stdout = ''; let stderr = ''; let exceeded = false; let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, duration);
-    child.stdout?.on('data', (chunk) => { stdout += chunk.toString('utf8'); if (stdout.length > 65536) { exceeded = true; child.kill('SIGKILL'); } });
+    child.stdout?.on('data', (chunk) => { stdout += chunk.toString('utf8'); if (stdout.length > (stream ? 1048576 : 65536)) { exceeded = true; child.kill('SIGKILL'); } });
     // The end of stderr is kept to name known failures (the error comes last); its text is returned only with `debug`.
     child.stderr?.on('data', (chunk) => { stderr = (stderr + chunk.toString('utf8')).slice(-8000); });
     child.once('error', () => finish(reject, new CliError('cli_unavailable', 503)));
@@ -226,6 +247,13 @@ function invokeCli(site, binary, args, prompt, config, spawnFn, debug, model, du
       if (code !== 0) {
         const own = ownOutput(stderr, prompt);
         return finish(reject, failure(`${own}\n${stdout.slice(-500)}`, debug ? (own.trim() || stdout.trim()).slice(-300) : ''));
+      }
+      if (stream) {
+        const result = stdout.trim().split('\n').reverse().map(line => {
+          try { return JSON.parse(line); } catch { return null; }
+        }).find(event => event?.type === 'result');
+        if (result?.is_error) return finish(reject, failure(String(result.result || ''), ''));
+        stdout = typeof result?.result === 'string' ? result.result : '';
       }
       if (!stdout.trim()) return finish(reject, new CliError('provider_empty_reply'));
       const notice = stdout.trim().length < 300 && NOTICE.exec(stdout.trim());

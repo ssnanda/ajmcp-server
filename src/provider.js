@@ -118,6 +118,10 @@ async function callProvider(site, validated, config, fetchFn) {
   if (provider === 'openai') {
     if (!config.openaiApiKey) throw new ProviderError('provider_not_configured', 503);
     const body = { model, input: validated, max_output_tokens: site.assistant ? 8000 : 1024 };
+    if (config.visionPages) body.input = [{ role: 'user', content: [
+      { type: 'input_text', text: validated[0].content },
+      ...config.visionPages.map(data => ({ type: 'input_image', image_url: 'data:image/jpeg;base64,' + data }))
+    ] }];
     if (site.systemPrompt) body.instructions = site.systemPrompt;
     const data = await fetchModel(fetchFn, 'https://api.openai.com/v1/responses', {
       method: 'POST',
@@ -131,6 +135,10 @@ async function callProvider(site, validated, config, fetchFn) {
   if (provider === 'anthropic') {
     if (!config.anthropicApiKey) throw new ProviderError('provider_not_configured', 503);
     const body = { model, max_tokens: site.assistant ? 8000 : 1024, messages: validated };
+    if (config.visionPages) body.messages = [{ role: 'user', content: [
+      ...config.visionPages.map(data => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } })),
+      { type: 'text', text: validated[0].content }
+    ] }];
     if (site.systemPrompt) body.system = site.systemPrompt;
     const data = await fetchModel(fetchFn, 'https://api.anthropic.com/v1/messages', {
       method: 'POST', headers: {

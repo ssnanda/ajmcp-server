@@ -8,7 +8,7 @@ const EVENTS = ['declarations', 'renewal', 'bill', 'payment', 'past_due', 'cance
 const TEXT = ['carrier', 'policy_no', 'named_insured', 'address', 'receipt_no', 'account_no'];
 const DATES = ['effective_date', 'expiry_date', 'notice_date', 'due_date', 'paid_date', 'cancel_date'];
 const AMOUNTS = ['premium', 'liability_limit', 'dwelling_limit', 'deductible', 'amount_due', 'amount_paid'];
-const FIELDS = [...TEXT, ...DATES, ...AMOUNTS, 'policy_type', 'event', 'interested_party', 'file'];
+const FIELDS = [...TEXT, ...DATES, ...AMOUNTS, 'policy_type', 'event', 'interested_party', 'no_fixed_expiry', 'file'];
 
 const isDate = (v) => {
   if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
@@ -41,6 +41,7 @@ export function checkInsurance(text, files = Infinity) {
     if (given('policy_type') && !TYPES.includes(p.policy_type)) issues.push(`${at}.policy_type is not one of: ${TYPES.join(', ')}`);
     if (given('event') && !EVENTS.includes(p.event)) issues.push(`${at}.event is not one of: ${EVENTS.join(', ')}`);
     if (given('interested_party') && typeof p.interested_party !== 'boolean') issues.push(`${at}.interested_party is not true, false or null`);
+    if (given('no_fixed_expiry') && (typeof p.no_fixed_expiry !== 'boolean' || (p.no_fixed_expiry && given('expiry_date')))) issues.push(at + '.no_fixed_expiry conflicts with expiry_date or is not boolean');
     if (given('file') && !(Number.isInteger(Number(p.file)) && Number(p.file) >= 0 && Number(p.file) <= files)) issues.push(`${at}.file is not a file of this task`);
   });
   return issues.length ? { error: 'task_output_schema', issues: issues.slice(0, 20) } : { data };

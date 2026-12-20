@@ -71,3 +71,12 @@ Code complete and deployed (Dec 14, 2026). Pending, to be tested later by someon
 - [ ] Implement OAuth provider adapters only after vendor approval and a security review.
 
 FCC is MIT-licensed, but that license covers FCC's code—not access rights to OpenAI or Anthropic subscription services. AJMCP should continue using official API keys or official vendor CLI tools until the vendors explicitly authorize a third-party server gateway use case.
+
+## Insurance PDF review
+
+1. [x] Trace document retrieval and extraction.
+2. [x] Render bounded PDF page images in AJOps.
+3. [x] Route insurance images through compatible AJMCP providers.
+4. [x] Preserve open-ended terms and flag conflicting results in AJCore.
+5. [x] Add manual Vision reads and show extraction details.
+6. [ ] Verify local builds against the two example documents.

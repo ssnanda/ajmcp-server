@@ -122,7 +122,15 @@ export function providerChain(site, config, now = Date.now()) {
 /** Runs `call(site, config)` down the chain. The result (or the thrown first error) carries `fallback`: what failed before it. */
 export async function withFallback(site, config, call, { now = Date.now } = {}) {
   const start = now();
-  const chain = providerChain(site, config, start);
+  const chain = providerChain(site, config, start).filter(s => !config.visionPages ||
+    ['claude-cli', 'codex-cli', 'openai', 'anthropic'].includes(s.provider));
+  // Prefer an independent second read within the ready portion of the configured order.
+  if (config.visionPages && config.visionPrevious) {
+    const index = chain.findIndex(s => s.provider === config.visionPrevious && !cooling(s, start));
+    const end = chain.filter(s => !cooling(s, start)).length;
+    if (index >= 0 && index < end - 1) chain.splice(end - 1, 0, chain.splice(index, 1)[0]);
+  }
+  if (!chain.length) throw Object.assign(new Error('vision_not_configured'), { code: 'vision_not_configured', status: 422 });
   const expected = config.master;
   const routing = masterOf(config);
   const exhausted = new Set();
@@ -135,7 +143,7 @@ export async function withFallback(site, config, call, { now = Date.now } = {}) 
   const total = config.longMs || TOTAL_MS;
   let queueError;
   const main = chain.filter((s) => !s.standInFor);
-  const skipped = (by) => (by !== site && !failed.some((f) => f.site === site) ? `${site.provider} (${entryOf(site)?.code || 'failed'}, skipped)` : '');
+  const skipped = (by) => (by !== site && !failed.some((f) => f.site === site) ? `${site.provider} (${config.visionPages ? 'vision routing' : entryOf(site)?.code || 'failed'}, skipped)` : '');
   const trail = (by) => [skipped(by), ...failed.map((f) => `${f.site.provider} (${f.error.code})`)].filter(Boolean).join(' → ');
   for (const [i, candidate] of chain.entries()) {
     if (queueError && isCliProvider(candidate.provider)) continue;
@@ -156,7 +164,7 @@ export async function withFallback(site, config, call, { now = Date.now } = {}) 
       const reply = await call(candidate, limits);
       noteSuccess(candidate);
       // Persist only after a replacement answers. Never rotate on a timeout or a per-assistant call.
-      if (site.masterApplied && exhausted.has(routing.provider) && !candidate.standInFor && config.promoteMaster) {
+      if (!config.visionPages && site.masterApplied && exhausted.has(routing.provider) && !candidate.standInFor && config.promoteMaster) {
         const winner = choice(candidate);
         if (winner !== routing.provider && routing.fallback.includes(winner)) {
           const rest = [...new Set([routing.provider, ...routing.fallback])].filter(p => p !== winner);
@@ -174,7 +182,8 @@ export async function withFallback(site, config, call, { now = Date.now } = {}) 
         continue;
       }
       trackLimit(candidate, error.code);
-      noteFailure(candidate, error, now());
+      // Image rejection is not evidence that regular text requests should be skipped.
+      if (!config.visionPages || error.code === 'cli_usage_limit' || USED_UP.has(error.code)) noteFailure(candidate, error, now());
       failed.push({ site: candidate, error });
       if (!last) console.info(JSON.stringify({ event: 'ai_fallback', site: site.id, from: candidate.provider, model: candidate.model, error: error.code, to: chain[i + 1].provider, ...(error.limit?.until ? { until: new Date(error.limit.until).toISOString() } : {}) }));
     }

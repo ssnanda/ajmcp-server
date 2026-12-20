@@ -96,6 +96,13 @@ export async function runAssistantTurn(site, body, config, fetchFn, audit) {
   const request = validateAssistantRequest(body, config);
   const given = audit?.purpose || String(body.purpose || '').trim().toLowerCase();
   const purpose = body.task === true && Object.hasOwn(LONG_TASK_MS, given) ? given : '';
+  const pages = body.pages;
+  if (pages !== undefined) {
+    if (!site.internal || purpose !== 'insurance' || !Array.isArray(pages) || !pages.length || pages.length > 4 ||
+        pages.some(p => typeof p !== 'string' || p.length > 2000000 || !p.startsWith('/9j/') ||
+          p.length % 4 || /[^A-Za-z0-9+/=]/.test(p) || !Buffer.from(p, 'base64').subarray(-2).equals(Buffer.from([255, 217]))))
+      throw new InputError('invalid_insurance_pages');
+  }
   const prompt = buildAssistantPrompt(request, purpose);
   const assistantSite = { ...site, assistant: true, systemPrompt: body.task === true ? taskRole(site, body.ownInstructions === true) : ASSISTANT_ROLE };
   if (audit) {
@@ -105,7 +112,7 @@ export async function runAssistantTurn(site, body, config, fetchFn, audit) {
   const started = Date.now();
   const longMs = LONG_TASK_MS[purpose];
   const ask = async (content, ms) => {
-    const r = await generateReply(assistantSite, [{ role: 'user', content }], { ...config, longMs: ms, maxMessageChars: config.maxAssistantChars + 50000 }, fetchFn);
+    const r = await generateReply(assistantSite, [{ role: 'user', content }], { ...config, visionPages: pages, visionPrevious: pages && body.previousProvider, longMs: ms, maxMessageChars: config.maxAssistantChars + 50000 }, fetchFn);
     return { r, out: parseAssistantOutput(r.text, request.tools.map((t) => t.name)) };
   };
   let { r: reply, out: output } = await ask(prompt, longMs);
@@ -132,7 +139,7 @@ export async function runAssistantTurn(site, body, config, fetchFn, audit) {
   }
   // 422, not 502: the AI answered, so trying the same thing again is up to a person.
   if (checked.error) throw new InputError(checked.error, 422);
-  return { ...output, outcome, attempts, schema: INSURANCE_SCHEMA, provider: reply.provider, model: reply.model, ...(reply.fallback ? { fallback: reply.fallback } : {}) };
+  return { ...output, outcome, attempts, ...(pages ? { visionPages: pages.length } : {}), schema: INSURANCE_SCHEMA, provider: reply.provider, model: reply.model, ...(reply.fallback ? { fallback: reply.fallback } : {}) };
 }
 
 function bounded(text = '') {

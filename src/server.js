@@ -539,7 +539,9 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
       if (req.method === 'POST' && path === '/v1/assistant') {
         const site = authorizeSite(identity);
         if (!site) { status = 403; return json(res, status, { error: 'site_token_required' }, id); }
-        const body = await readBody(req, config.maxAssistantChars + 40000);
+        const allowPages = site.internal && req.headers['x-ajmcp-purpose'] === 'insurance';
+        const body = await readBody(req, config.maxAssistantChars + 40000 + (allowPages ? 6000000 : 0));
+        if (body?.pages !== undefined && !allowPages) throw new InputError('insurance_pages_forbidden', 403);
         Object.assign(note, describeModel(site, config));
         note.purpose = requestPurpose(req, body);
         if (site.internal && body?.task !== true) throw new InputError('task_required');
