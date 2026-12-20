@@ -100,6 +100,14 @@ function usageLeft(key) {
   if (!limits.length) return null;
   return { left: Math.min(...limits.map((l) => l.left)), title: limits.map((l) => `${l.name}: ${limitName(l.window)} ${l.left}% left`).join(' · ') };
 }
+/** Every limit window, shortest first: "5h 53% · Week 80%"; a single window is just "53%". */
+function usageText(key) {
+  const left = {};
+  for (const l of usageGroups(key).flatMap((g) => g.limits)) left[l.window] = Math.min(left[l.window] ?? 100, l.left);
+  const windows = Object.keys(left).sort((a, b) => (b === '5h') - (a === '5h'));
+  return windows.length === 1 ? `${left[windows[0]]}%` : windows.map((w) => `${w === 'weekly' ? 'Week' : w} ${left[w]}%`).join(' · ');
+}
+
 function usageBox(key, note) {
   const u = usage[usageKey(key)] && usage[usageKey(key)].value;
   return h('div', { class: 'sub' },
@@ -624,7 +632,7 @@ function masterRow(m) {
     if (key === m.provider && key === 'ollama' && !(state.ollama && state.ollama.tunnelConnected)) return h('span', { class: 'pill off' }, 'Disconnected');
     if (!isSetUp(key)) return h('span', { class: 'pill off' }, 'Login needed');
     const u = usageLeft(key);
-    return [u && h('span', { title: u.title }, `${u.left}%`),
+    return [u && h('span', { title: u.title }, usageText(key)),
       key === 'nvidia' && m.nvidiaBackup ? h('span', { class: 'pill off', title: `NVIDIA limits each model by itself. At its limit: ${m.nvidiaBackup}` }, 'backup') : null];
   };
   // Model field in a block's menu. The list loads on first focus.
