@@ -561,8 +561,21 @@ function masterBar() {
   const m = state.master || { provider: '', models: {}, sites: [] };
   const saveMaster = (provider, mm, text) => run(async () => { state.master = await api('/master', 'PUT', { provider, models: mm }); await refresh(); }, text);
   const choose = (provider) => saveMaster(provider, m.models, provider ? 'All AI now runs on ' + (MASTER_CHOICES.find(([k]) => k === provider) || [0, provider])[1] : 'Each assistant uses its own provider again');
-  const seg = h('div', { class: 'seg' }, MASTER_CHOICES.filter(([key]) => key === m.provider || isSetUp(key)).map(([key, label]) => h('button', { type: 'button', class: m.provider === key ? 'on' : '', onclick: () => { if (m.provider !== key) choose(key); } }, label)));
-  const kids = [h('div', { class: 'mhead' }, h('strong', null, 'AI master switch'), seg)];
+  const expanded = openSections.has('master');
+  const toggle = () => {
+    if (expanded) openSections.delete('master');
+    else openSections.add('master');
+    const panel = masterBar();
+    card.replaceWith(panel);
+    panel.querySelector('.master-toggle').focus();
+  };
+  const { row, fields } = fallbackRow(m, expanded, choose);
+  const heading = h('button', { type: 'button', class: 'master-toggle', 'aria-expanded': String(expanded), onclick: toggle },
+    h('strong', null, 'AI master switch'), expanded ? null : row);
+  const card = h('section', { class: 'card master' + (m.provider ? ' is-on' : '') },
+    h('div', { class: 'mhead' }, heading, expanded ? row : null));
+  if (!expanded) return card;
+  const kids = [];
   if (m.provider) {
     const providerKey = MASTER_PROVIDER[m.provider];
     const ready = m.provider === 'ollama' ? state.ollama && state.ollama.tunnelConnected : m.provider === 'nvidia' ? state.keys.nvidia.set : cli && cli[m.provider] && cli[m.provider].loggedIn;
@@ -576,12 +589,12 @@ function masterBar() {
     const diff = (m.sites || []).filter((s) => s.own !== s.running);
     kids.push(h('div', { class: 'mmodel' }, h('span', { class: 'meta' }, 'Model'), pick, list, h('span', { class: 'pill ' + (ready ? 'on' : 'off') }, readyText), h('span', { class: 'meta' }, `${(m.sites || []).length} on ${m.label}` + (diff.length ? ` · ${diff.length} switched` : ''))));
   }
-  kids.push(fallbackRow(m));
-  return h('section', { class: 'card master' + (m.provider ? ' is-on' : '') }, ...kids);
+  card.append(...kids, fields);
+  return card;
 }
 
 /** Fallback order: 1 = what the switch is set to, then who takes over, in order. Every change saves at once. */
-function fallbackRow(m) {
+function fallbackRow(m, expanded, choose) {
   const name = (key) => (MASTER_CHOICES.find(([k]) => k === key) || [0, key])[1];
   const stored = m.fallback || [];
   const order = stored.filter((k) => k !== m.provider);
@@ -621,15 +634,28 @@ function fallbackRow(m) {
   };
   const icon = (label, title, onclick, disabled) => h('button', { type: 'button', class: 'fbtn', title, 'aria-label': title, onclick, disabled: disabled || null }, label);
   const rest = MASTER_CHOICES.filter(([k]) => k && k !== m.provider && !order.includes(k) && isSetUp(k));
-  const add = h('select', { 'aria-label': 'Add a fallback' }, h('option', { value: '' }, '+ Add'), rest.map(([k, label]) => h('option', { value: k }, label)));
-  add.addEventListener('change', () => { if (add.value) save([...order, add.value]); });
-  return h('div', { class: 'fborder' }, h('span', { class: 'meta' }, 'Fallback order'),
-    h('span', { class: 'fbstep main' }, h('b', null, '1'), m.provider ? name(m.provider) : "Assistant's own", m.provider ? status(m.provider) : null),
-    order.map((key, i) => h('span', { class: 'fbstep' }, h('b', null, String(i + 2)), name(key), modelBox(key), status(key),
-      icon('←', `Move ${name(key)} earlier`, () => move(i, -1), i === 0),
-      icon('→', `Move ${name(key)} later`, () => move(i, 1), i === order.length - 1),
-      icon('×', `Remove ${name(key)}`, () => save(order.filter((k) => k !== key))))),
-    rest.length ? add : null);
+  const keys = [m.provider, ...order, ...(m.provider ? [''] : []), ...rest.map(([key]) => key)];
+  const row = h('span', { class: 'seg' }, keys.map((key, i) => {
+    const ranked = i <= order.length;
+    const label = (ranked ? (i + 1) + ' ' : '') + name(key);
+    const cls = i === 0 ? 'on' : ranked ? 'ranked' : '';
+    if (!expanded) return h('span', { class: cls }, label);
+    const idx = i - 1;
+    return h('span', { class: 'provider ' + cls },
+      h('button', { type: 'button', 'aria-pressed': String(i === 0), title: i ? 'Use ' + name(key) : 'Current selection',
+        onclick: () => { if (i) choose(key); } }, label),
+      i && ranked ? [
+        icon('←', 'Move ' + name(key) + ' earlier', () => move(idx, -1), idx === 0),
+        icon('→', 'Move ' + name(key) + ' later', () => move(idx, 1), idx === order.length - 1),
+        icon('×', 'Remove ' + name(key) + ' from fallbacks', () => save(order.filter(k => k !== key)))
+      ] : key && !ranked ? icon('+', 'Add ' + name(key) + ' as fallback', () => save([...order, key])) : null);
+  }));
+  if (!expanded) return { row };
+  const fields = h('div', { class: 'fborder' },
+    m.provider ? status(m.provider) : null,
+    order.length ? h('span', { class: 'meta' }, 'Fallback models') : null,
+    order.map((key, i) => h('label', { class: 'fbstep' }, h('b', null, String(i + 2)), name(key), modelBox(key), status(key))));
+  return { row, fields };
 }
 
 function quickStatus() {
@@ -694,7 +720,7 @@ function timeoutsPanel() {
   const collect = () => inputs.map(([a, b]) => [a.value.trim(), b.value.trim()]);
   const set = Object.entries(state.timeouts || {});
   return collapsible('timeouts', 'Timeouts',
-    h('span', { class: 'sum' }, set.length ? set.map(([k, v]) => h('span', { class: 'pill on' }, `${k} ${v}s`)) : h('span', { class: 'meta' }, 'defaults')),
+    h('span', { class: 'sum' }, set.length ? h('span', { class: 'pill on', title: set.map(([k, v]) => `${k} ${v}s`).join(', ') }, String(set.length)) : h('span', { class: 'meta' }, 'defaults')),
     h('div', { class: 'sub' }, list,
       ...inputs.map(([a, b], i) => h('div', { class: 'mrow' }, a, b, h('button', { type: 'button', class: 'danger', onclick: () => { const c = collect(); c.splice(i, 1); tdraft = c; render(); } }, 'Remove'))),
       h('div', { class: 'actions mt' },
