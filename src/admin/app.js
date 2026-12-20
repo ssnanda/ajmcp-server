@@ -561,7 +561,7 @@ function isSetUp(key) {
 function masterBar() {
   const m = state.master || { provider: '', models: {}, sites: [] };
   const saveMaster = (provider, mm, text) => run(async () => { state.master = await api('/master', 'PUT', { provider, models: mm }); await refresh(); }, text);
-  const choose = (provider) => saveMaster(provider, m.models, provider ? 'All AI now runs on ' + (MASTER_CHOICES.find(([k]) => k === provider) || [0, provider])[1] : 'Each assistant uses its own provider again');
+  const choose = (provider) => saveMaster(provider, m.models);
   const expanded = openSection === 'master';
   const toggle = () => {
     openSection = expanded ? null : 'master';
