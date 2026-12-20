@@ -235,3 +235,34 @@ test('a second NVIDIA model answers only when the first hit its own limit', asyn
   assert.deepEqual(await run('provider_timeout'), [['big'], 'provider_timeout']);
   clearHealth();
 });
+
+test('master quota promotion persists the winning model and moves exhausted choices last', async () => {
+  const config = { ...setup(), sites: [], dataDir: mkdtempSync(join(tmpdir(), 'ajmcp-master-')) };
+  const store = new SettingsStore(config);
+  store.setMaster({ provider: 'claude', models: { claude: 'opus', nvidia: 'chosen' } });
+  const active = { ...site, masterApplied: true };
+  await withFallback(active, config, failing({ 'claude-cli': 'provider_timeout' }));
+  assert.equal(config.master.provider, 'claude');
+  clearHealth();
+  await withFallback(active, config, failing({ 'claude-cli': 'cli_usage_limit', 'copilot-cli': 'cli_usage_limit' }));
+  store.load();
+  assert.equal(config.master.provider, 'nvidia');
+  assert.equal(config.master.models.nvidia, 'chosen');
+  assert.deepEqual(config.master.fallback, ['nvidia', 'claude', 'copilot']);
+  clearHealth();
+});
+
+test('disabling the master keeps credentials and models and excludes stale selections', () => {
+  const config = { ...setup(), sites: [], dataDir: mkdtempSync(join(tmpdir(), 'ajmcp-master-')) };
+  const store = new SettingsStore(config);
+  store.setMaster({ provider: 'claude', models: { claude: 'opus' } });
+  store.setMaster({ toggle: { key: 'claude', enabled: false } });
+  store.load();
+  assert.equal(config.master.provider, 'copilot');
+  assert.equal(config.claudeOauthToken, 't');
+  assert.equal(config.master.models.claude, 'opus');
+  assert.deepEqual(config.master.fallback, ['copilot', 'nvidia']);
+  assert.throws(() => store.setMaster({ provider: 'claude' }), /master_provider_disabled/);
+  store.setMaster({ toggle: { key: 'claude', enabled: true } });
+  assert.deepEqual(config.master.disabled, []);
+});

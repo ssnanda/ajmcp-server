@@ -14,7 +14,7 @@ const choiceModels = (key) => (models[MASTER_PROVIDER[key]] || []).filter((id) =
 const blankModel = (id) => id ? `${id} (default)` : "Tool's own default";
 const isCli = (p) => p.endsWith('-cli');
 // Views: the dashboard plus focused Settings pages.
-const VIEWS = ['dashboard', 'providers', 'connections', 'github', 'spam', 'followups', 'actions', 'roadmap', 'account'];
+const VIEWS = ['dashboard', 'providers', 'smtp', 'connections', 'github', 'spam', 'followups', 'actions', 'roadmap', 'account'];
 const fromHash = () => { const k = location.hash.slice(1); return k === 'logins' ? 'providers' : VIEWS.includes(k) ? k : 'dashboard'; };
 let view = fromHash();
 function go(v) {
@@ -41,8 +41,8 @@ function h(tag, attrs, ...kids) {
 
 const words = (code) => String(code || 'error').replace(/_/g, ' ');
 
-async function api(path, method = 'GET', body) {
-  const init = { method, credentials: 'same-origin', headers: {} };
+async function api(path, method = 'GET', body, signal) {
+  const init = { method, signal, credentials: 'same-origin', headers: {} };
   if (method !== 'GET') { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(body ?? {}); }
   const res = await fetch('/admin/api' + path, init);
   let data = {};
@@ -558,6 +558,20 @@ function isSetUp(key) {
   return !(cli && cli[key]) || Boolean(cli[key].loggedIn);
 }
 
+// Update only the switch so an automatic promotion cannot clear unsaved provider inputs.
+setInterval(async () => {
+  const bar = app.querySelector('.controls .master');
+  const before = state?.master;
+  if (!before || !bar || document.hidden || bar.contains(document.activeElement)) return;
+  try {
+    const latest = await api('/master');
+    if (state?.master !== before || !bar.isConnected || bar.contains(document.activeElement)) return;
+    if (JSON.stringify(before) === JSON.stringify(latest)) return;
+    state.master = latest;
+    bar.replaceWith(masterBar());
+  } catch { /* retry on the next refresh */ }
+}, 30000);
+
 function masterBar() {
   const m = state.master || { provider: '', models: {}, sites: [] };
   const saveMaster = (provider, mm, text) => run(async () => { state.master = await api('/master', 'PUT', { provider, models: mm }); await refresh(); }, text);
@@ -634,7 +648,7 @@ function fallbackRow(m, expanded, choose) {
     return [pick, list];
   };
   const icon = (label, title, onclick, disabled) => h('button', { type: 'button', class: 'fbtn', title, 'aria-label': title, onclick, disabled: disabled || null }, label);
-  const rest = MASTER_CHOICES.filter(([k]) => k && k !== m.provider && !order.includes(k) && isSetUp(k));
+  const rest = MASTER_CHOICES.filter(([k]) => k && k !== m.provider && !order.includes(k) && !m.disabled?.includes(k) && isSetUp(k));
   const keys = [m.provider, ...order, ...(m.provider ? [''] : []), ...rest.map(([key]) => key)];
   const row = h('span', { class: 'seg' }, keys.map((key, i) => {
     const ranked = i <= order.length;
@@ -695,7 +709,7 @@ function sitesTab() {
     h('button', { type: 'button', class: 'tadd' + (view === 'dashboard' && sel.add ? ' on' : ''), onclick: () => { sel = { id: sel.id, section: sel.section, add: true }; go('dashboard'); } }, '+ Add assistant'),
     ...state.sites.map(treeNode),
     state.sites.length ? null : h('div', { class: 'empty' }, 'No assistants yet.'));
-  const panel = view === 'providers' ? providersView() : view === 'connections' ? connectionsView() : view === 'github' ? githubView() : view === 'spam' ? spamView() : view === 'followups' ? followupsView() : view === 'actions' ? actionsView() : view === 'roadmap' ? roadmapView() : view === 'account' ? accountView() : sel.add ? [h('h2', null, 'Add assistant'), ...addPanel()]
+  const panel = view === 'smtp' ? smtpView() : view === 'providers' ? providersView() : view === 'connections' ? connectionsView() : view === 'github' ? githubView() : view === 'spam' ? spamView() : view === 'followups' ? followupsView() : view === 'actions' ? actionsView() : view === 'roadmap' ? roadmapView() : view === 'account' ? accountView() : sel.add ? [h('h2', null, 'Add assistant'), ...addPanel()]
     : [h('h2', null, h('span', { class: 'grow' }, `${site.id} · ${(SECTIONS.find(([k]) => k === sel.section) || [0, ''])[1]}`),
         h('span', { class: 'pill ' + (site.disabled ? 'off' : 'on') }, site.disabled ? 'disabled' : 'active'),
         h('span', { class: 'pill tone-' + site.provider }, providerLabel(site.provider))),
@@ -766,6 +780,21 @@ function timeoutsPanel() {
 /* ---------- AI Providers: one entry per vendor; its subscription login, API key or connection on the right ---------- */
 const VENDORS = [['openai', 'ChatGPT', 'OpenAI'], ['anthropic', 'Claude', 'Anthropic'], ['nvidia', 'NVIDIA NIM', 'NVIDIA'], ['google', 'Antigravity Claude', 'Google'], ['gemini', 'Antigravity Gemini', 'Google'], ['freebuff', 'Freebuff', 'Interactive CLI'], ['ollama', 'Ollama', 'Self-hosted'], ['copilot', 'GitHub Copilot', 'GitHub'], ['muse', 'Muse', 'Meta']];
 let vendor = 'openai';
+const masterKey = key => ({ openai: 'codex', anthropic: 'claude', google: 'antigravity' })[key] || key;
+const disabledForMaster = key => state.master.disabled?.includes(masterKey(key));
+
+function providerSwitch(key) {
+  if (key === 'freebuff') return null;
+  const disabled = !!disabledForMaster(key);
+  return h('button', {
+    type: 'button', role: 'switch', 'aria-label': 'AI master routing', 'aria-checked': String(!disabled),
+    style: 'min-height:44px;padding:10px 20px;font-weight:700;font-size:15px;color:white;background:' + (disabled ? '#a32b30' : '#08764b'),
+    onclick: () => run(async () => {
+      await api('/master', 'PUT', { toggle: { key: masterKey(key), enabled: disabled } });
+      await refresh();
+    })
+  }, disabled ? 'Master · Disabled' : 'Master · Enabled');
+}
 const cliTone = (i) => !i || !i.version ? 'bad' : i.loggedIn ? 'on' : 'off';
 
 function vendorPills(key) {
@@ -920,8 +949,8 @@ function providersView() {
   const list = h('nav', { class: 'tree vlist' }, VENDORS.map(([key, label, sub]) =>
     h('button', { type: 'button', class: 'tparent' + (key === vendor ? ' on' : ''), onclick: () => { vendor = key; render(); } },
       h('span', { class: 'dot ' + (vendorReady(key) ? 'ok' : 'no') }),
-      h('span', { class: 'tname' }, label, h('span', { class: 'meta vsub' }, sub)))));
-  return [h('h2', null, h('span', { class: 'grow' }, `AI Providers · ${name} (${by})`), ...vendorPills(vendor)),
+      h('span', { class: 'tname' }, label, h('span', { class: 'meta vsub' }, disabledForMaster(key) ? 'Master disabled' : sub)))));
+  return [h('h2', null, h('span', { class: 'grow' }, `AI Providers · ${name} (${by})`), ...vendorPills(vendor), providerSwitch(vendor)),
     toolVersionsPanel(),
     h('div', { class: 'vsplit' }, list, h('div', { class: 'vbody' }, ...vendorBody(vendor)))];
 }
@@ -1227,7 +1256,7 @@ function ollamaPanel() {
    Closed until the "Activity" button (bottom right) or the Requests / Errors counts are clicked; Esc or × closes it.
    Open, it covers the right of the page with every column, filters and conversations. Auto-refresh repaints
    only the rail, so typing in an assistant panel is never interrupted. */
-const activity = { entries: [], since: null, problems: false, kind: '', auto: true, loaded: false, timer: null, error: '', pinned: false };
+const activity = { entries: [], since: null, problems: false, kind: '', category: 'All', auto: true, loaded: false, timer: null, error: '', pinned: false };
 let railEl = null;
 // Remember only request IDs and completion state, never message contents.
 let seenActivity = null;
@@ -1254,8 +1283,54 @@ async function loadActivity() {
   if (state) paintRail();
 }
 
+// Independent of history filters, clearing the table and pausing its auto-refresh.
+let workload = null;
+let checkedAt = 0;
+let checking = false;
+function workBadge() {
+  const current = workload && Date.now() - checkedAt < 8000 ? workload : null;
+  let label = checkedAt ? 'Status unavailable' : 'Checking…';
+  let color = '#475569';
+  if (current) {
+    const { count, elapsed, queued, syncJobs, alerts } = current;
+    const seconds = Math.floor(elapsed / 1000);
+    const age = seconds < 60 ? seconds + 's' : seconds < 3600 ? Math.floor(seconds / 60) + 'm ' + seconds % 60 + 's' : Math.floor(seconds / 3600) + 'h ' + Math.floor(seconds / 60) % 60 + 'm';
+    label = count ? count + ' active · ' + kindOf(current).slice(0, 28) + ' · ' + age : syncJobs || queued || alerts ? '0 active requests' : 'Idle · ' + age;
+    if (syncJobs) label += ' · GitHub syncing';
+    if (queued) label += ' · ' + queued + ' pending sync';
+    if (alerts) label += ' · Sending email';
+    color = count || syncJobs || queued || alerts ? '#92400e' : '#067347';
+  }
+  return h('span', { class: 'work-status', style: 'background:' + color + ';color:white;padding:5px 10px;border-radius:16px;font-size:13px;font-weight:700;text-transform:none;letter-spacing:normal',
+    title: 'This server · oldest active request or time since requests finished · checked every 3 seconds' }, label);
+}
+function paintWork() {
+  app.querySelectorAll('.work-status').forEach(el => el.replaceWith(workBadge()));
+}
+async function checkWork() {
+  if (!state || checking || document.hidden) return;
+  checking = true;
+  const started = Date.now();
+  try {
+    const result = await api('/workload', 'GET', undefined, AbortSignal.timeout(4000));
+    workload = Number.isInteger(result.count) ? result : null;
+  } catch { workload = null; }
+  finally { checking = false; checkedAt = started; paintWork(); }
+}
+document.addEventListener('visibilitychange', () => {
+  workload = null;
+  paintWork();
+  if (!document.hidden) checkWork();
+});
+setInterval(() => {
+  if (!state) { workload = null; return; }
+  if (Date.now() - checkedAt >= 8000) paintWork();
+  checkWork();
+}, 3000);
+
 function ensureActivityTimer() {
   if (activity.timer) return;
+  checkWork();
   activity.timer = setInterval(() => {
     if (!state) { clearInterval(activity.timer); activity.timer = null; return; }
     if (activity.auto) loadActivity();
@@ -1336,12 +1411,18 @@ const sessionPeer = (key) => { const p = String(key).split('|').pop(); return p 
  * activity.pinned = open. Nothing opens it by itself, whatever happens to the requests. */
 let railLaunchEl = null;
 function setRailOpen(open) {
+  if (open) {
+    activity.category = 'All';
+    activity.kind = '';
+    railEl.scrollTop = 0;
+    checkWork();
+  }
   activity.pinned = open;
   railEl?.classList.toggle('open', open);
   paintRail();
 }
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape' || e.isComposing) return;
+  if (e.key !== 'Escape' || e.isComposing || document.querySelector('dialog[open]')) return;
   if (activity.pinned) setRailOpen(false);
   openSection = null;
   closeMaster();
@@ -1352,7 +1433,7 @@ function activityRail() {
   if (!activity.loaded) loadActivity();
   ensureActivityTimer();
   railEl = h('aside', { class: 'rail' + (activity.pinned ? ' open' : '') });
-  railLaunchEl = h('button', { type: 'button', class: 'rail-launch', title: 'Show Activity', onclick: () => setRailOpen(true) });
+  railLaunchEl = h('button', { type: 'button', class: 'rail-launch', title: 'Show Activity', onclick: () => { activity.problems = false; setRailOpen(true); loadActivity(); } });
   paintRail();
   return h('div', { class: 'rail-slot' }, railLaunchEl, railEl);
 }
@@ -1363,7 +1444,7 @@ function paintRail() {
     railLaunchEl.hidden = activity.pinned;
     if (activity.pinned && activity.loaded && !activity.error) markActivitySeen();
     const unseen = activity.entries.filter(e => !seenActivity?.has(activityKey(e))).length;
-    railLaunchEl.replaceChildren('Activity');
+    railLaunchEl.replaceChildren('Activity', workBadge());
     if (unseen) railLaunchEl.append(h('span', { class: 'activity-new' }, unseen + ' new'));
     if (failed) railLaunchEl.append(h('span', { class: 'pill bad' }, failed + ' failed'));
   }
@@ -1373,14 +1454,46 @@ function paintRail() {
   railEl.scrollTop = top;
 }
 
+const activityCategories = ['All', 'Insurance', 'AadOS', 'Chats', 'SMS', 'Email', 'Agents', 'Other'];
+function activityCategory(e) {
+  const ids = [e.site, e.assistant, e.purpose].map(value => String(value || '').toLowerCase());
+  if (ids.includes('insurance')) return 'Insurance';
+  if (ids.includes('aad') || ids.includes('aados')) return 'AadOS';
+  if (e.purpose?.startsWith('email-')) return 'Email';
+  if (e.route === '/v1/agents/run') return 'Agents';
+  if (e.channel === 'sms') return 'SMS';
+  if (e.channel === 'chat' || ['/v1/chat', '/v1/ajcore/reply'].includes(e.route)) return 'Chats';
+  return 'Other';
+}
+
+function activityTiles() {
+  const counts = new Map();
+  for (const entry of activity.entries) {
+    const key = activityCategory(entry);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return h('div', { class: 'activity-tiles', role: 'group', 'aria-label': 'Recent requests by category' },
+    activityCategories.map(category => {
+      const count = category === 'All' ? activity.entries.length : counts.get(category) || 0;
+      return h('button', { type: 'button', 'aria-pressed': String(activity.category === category),
+        onclick: () => {
+          activity.category = category;
+          activity.kind = '';
+          paintRail();
+          railEl.querySelector('.activity-tiles [aria-pressed=true]').focus();
+        } }, category, h('strong', null, count));
+    }));
+}
+
 function activityContent() {
   // One row per conversation: requests on the same token (site) + channel + session are grouped (newest first), the
   // newest one leads. Not keyed by the answering assistant: AJPhone texts are routed between assistants (ajphone →
   // ncllcagents, then → officespace) but are still one conversation with one phone number.
   const groups = []; const byKey = new Map();
-  const kinds = [...new Set(activity.entries.map(kindOf))];
+  const selected = activity.category === 'All' ? activity.entries : activity.entries.filter(e => activityCategory(e) === activity.category);
+  const kinds = [...new Set(selected.map(kindOf))];
   if (activity.kind && !kinds.includes(activity.kind)) kinds.push(activity.kind);
-  for (const e of activity.entries) {
+  for (const e of selected) {
     if (activity.kind && kindOf(e) !== activity.kind) continue;
     // A new session (2 h quiet, Reset, Delete, "start over") starts a new row: sessionStart changes.
     const key = e.sessionId != null ? `${e.site}|${e.channel || ''}|${e.sessionId}|${e.sessionStart || ''}`
@@ -1424,29 +1537,31 @@ function activityContent() {
         e.sessionId != null && e.route === '/v1/ajcore/reply' ? h('button', { type: 'button', class: 'audit-toggle', title: 'Mark this conversation as spam (no more AI replies)', onclick: () => run(async () => { await api('/spam/status', 'POST', { key: `${e.site}|${e.channel || 'chat'}|${e.conversationKey || e.sessionId}`, status: 'spam' }); spam = null; }, 'Marked as spam') }, 'Mark spam') : null));
     return expanded && withText ? [row, h('tr', { class: 'audit-row x' }, h('td', { colspan: 8 }, transcriptView(withText)))] : [row];
   });
-  const last = activity.entries[0];
-  const problems = activity.entries.filter(isBad).length;
+
+  const problems = selected.filter(isBad).length;
   const cols = [['Time'], ['Assistant'], ['Request', 1], ['Model', 1], ['Session', 1], ['Status'], ['Took'], ['Result', 1]];
   return [
     h('h2', null, h('span', { class: 'grow' }, 'Activity'),
       problems ? h('span', { class: 'pill bad' }, `${problems} failed`) : null,
-      last ? h('span', { class: 'meta' }, clock(last.t)) : null,
+      workBadge(),
       h('button', { type: 'button', class: 'pin', title: 'Close (Esc)', onclick: () => setRailOpen(false) }, '×')),
+    activityTiles(),
     h('div', { class: 'actions x' },
-      h('button', { type: 'button', onclick: () => loadActivity() }, 'Refresh'),
+      h('button', { type: 'button', onclick: () => { checkWork(); loadActivity(); } }, 'Refresh'),
       h('button', { type: 'button', class: 'danger', disabled: activity.entries.length ? null : true, onclick: async () => {
-        try { await api('/activity', 'DELETE'); activity.entries = []; } catch (e) { if (e.message !== 'signed out') activity.error = e.message; }
+        if (!confirm('Clear completed Activity history for all categories?')) return;
+        try { await api('/activity', 'DELETE'); await loadActivity(); } catch (e) { if (e.message !== 'signed out') activity.error = e.message; }
         paintRail();
-      } }, 'Clear'),
+      } }, 'Clear all'),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: activity.auto || null, onchange: (e) => { activity.auto = e.target.checked; } }), ' Auto-refresh'),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: activity.problems || null, onchange: (e) => { activity.problems = e.target.checked; loadActivity(); } }), ' Problems only'),
       h('select', { class: 'kind', onchange: (e) => { activity.kind = e.target.value; paintRail(); } },
         h('option', { value: '', selected: !activity.kind || null }, 'All types'),
         kinds.map((k) => h('option', { value: k, selected: activity.kind === k || null }, k))),
-      activity.since ? h('span', { class: 'meta' }, 'since server start ' + new Date(activity.since).toLocaleString()) : null),
+      activity.since ? h('span', { class: 'meta' }, 'Latest 200 requests · Started ' + new Date(activity.since).toLocaleString()) : null),
     activity.error ? h('div', { class: 'notice err mt' }, activity.error) : null,
     // Every live text-message session (kept on disk, so also those from before a restart), each with Reset / Delete.
-    (activity.sessions || []).length ? h('div', { class: 'tblwrap mt' }, h('table', { class: 'tbl' },
+    ['All', 'SMS'].includes(activity.category) && !activity.kind && !activity.problems && (activity.sessions || []).length ? h('div', { class: 'tblwrap mt' }, h('table', { class: 'tbl' },
       h('thead', null, h('tr', null, ['Open sessions', 'With', 'Started', 'Last message', ''].map((c) => h('th', null, c)))),
       h('tbody', null, activity.sessions.map((x) => h('tr', null,
         h('td', { class: 'lead' }, `${x.entryId} · ${sessionPeer(x.key)}`),
@@ -1458,7 +1573,7 @@ function activityContent() {
       ? h('div', { class: 'tblwrap mt' }, h('table', { class: 'tbl' },
           h('thead', null, h('tr', null, cols.map(([c, x]) => h('th', { class: x ? 'x' : null }, c)))),
           h('tbody', null, rows)))
-      : h('div', { class: 'empty mt' }, activity.loaded ? 'No requests yet. If a chat message or text was sent and nothing appears here, it never reached this server.' : 'Loading…')];
+      : h('div', { class: 'empty mt' }, activity.loaded ? 'No matching requests.' : 'Loading…')];
 }
 
 /* ---------- dashboard / account / top bar ---------- */
@@ -1469,6 +1584,37 @@ function dashboard() {
       quickStatus(),
       ...sitesTab()),
     activityRail())];
+}
+
+function smtpView() {
+  const s = state.smtp;
+  const input = (label, value, type = 'text') => h('input', { type, value, 'aria-label': label, required: true });
+  const user = input('Username and From email', s.username, 'email');
+  const name = input('From name', s.name);
+  const recipient = input('Alert and test recipient', s.recipient, 'email');
+  const password = h('input', { type: 'password', autocomplete: 'new-password', 'aria-label': 'Zoho password',
+    placeholder: s.passwordSet ? 'Saved · leave blank to keep' : 'Zoho app password' });
+  const alerts = h('select', { 'aria-label': 'Failover alerts' },
+    h('option', { value: 'off' }, 'Disabled'), h('option', { value: 'on' }, 'Enabled'));
+  alerts.value = s.enabled ? 'on' : 'off';
+  const test = h('button', { type: 'button', disabled: !s.passwordSet, onclick: () => {
+    test.disabled = true;
+    run(() => api('/smtp/test', 'POST'), 'Zoho accepted the test email');
+  } }, 'Send Test');
+  return [h('h2', null, 'Zoho SMTP'), h('form', { class: 'sub stack',
+    oninput: () => { test.disabled = true; },
+    onsubmit: e => {
+      e.preventDefault();
+      run(async () => {
+        state.smtp = await api('/smtp', 'PUT', { username: user.value.trim(), name: name.value.trim(),
+          password: password.value, recipient: recipient.value.trim(), enabled: alerts.value === 'on' });
+      }, 'SMTP saved');
+    } },
+    h('strong', null, 'smtp.zoho.com · SSL/TLS · 465'),
+    h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px' },
+      field('Username / From email', user), field('Password', password), field('From name', name),
+      field('Alert and test recipient', recipient), field('Failover alerts', alerts)),
+    h('div', { class: 'acct' }, h('button', { type: 'submit', class: 'primary' }, 'Save'), test))];
 }
 
 function roadmapView() {
@@ -1915,7 +2061,7 @@ function topbar() {
   menu.append(
     h('button', { type: 'button', 'aria-haspopup': 'menu', onclick: () => menu.classList.toggle('open') }, '⚙ Settings', badge && ' ', badge),
     h('div', { class: 'drop' }, h('div', { class: 'drop-in', role: 'menu' },
-      item('dashboard', 'Dashboard'), item('providers', 'AI Providers', updates ? h('span', { class: 'pill bad', style: 'margin-left:6px' }, `${updates} update${updates === 1 ? '' : 's'}`) : null), item('connections', 'Connections'), item('github', 'GitHub sync'), item('spam', 'Spam filter'), item('followups', 'Follow-ups'), item('actions', 'Actions & conversations'), item('roadmap', 'Roadmap'), h('hr'), item('account', 'Account'))));
+      item('dashboard', 'Dashboard'), item('providers', 'AI Providers', updates ? h('span', { class: 'pill bad', style: 'margin-left:6px' }, `${updates} update${updates === 1 ? '' : 's'}`) : null), item('smtp', 'SMTP'), item('connections', 'Connections'), item('github', 'GitHub sync'), item('spam', 'Spam filter'), item('followups', 'Follow-ups'), item('actions', 'Actions & conversations'), item('roadmap', 'Roadmap'), h('hr'), item('account', 'Account'))));
   return h('header', { class: 'topbar' },
     h('h1', null, h('a', { href: location.pathname, title: 'Dashboard', onclick: (e) => { e.preventDefault(); sel.add = false; go('dashboard'); } }, 'AJMCP Admin')),
     h('span', { class: 'who' }, `v${state.version} · ${state.user}`),

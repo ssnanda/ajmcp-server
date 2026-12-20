@@ -219,7 +219,7 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
   const masterView = () => {
     const m = masterOf(config);
     return {
-      provider: m.provider, models: m.models, fallback: m.fallback, health: healthView(Date.now(), { nvidia: choiceModel('nvidia', config) }),
+      disabled: config.master?.disabled || [], provider: m.provider, models: m.models, fallback: m.fallback, health: healthView(Date.now(), { nvidia: choiceModel('nvidia', config) }),
       defaults: Object.fromEntries(MASTER_PROVIDERS.map((p) => [p, defaultModel(p, config)])), nvidiaBackup: nvidiaBackup(m.models.nvidia, config),
       ready: Object.fromEntries(MASTER_PROVIDERS.map((p) => [p, isReady(PROVIDER_OF[p], config, m.models[p])])), label: m.provider ? MASTER_LABELS[m.provider] : '',
       sites: store.sites().map((s) => { const eff = applyMaster(s, config); return { id: s.id, own: s.provider, running: eff.provider, model: eff.model || '' }; })
@@ -234,6 +234,7 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
     storage: store.enabled,
     sites: store.sites().map(siteView),
     keys: { openai: store.keyInfo('openai'), anthropic: store.keyInfo('anthropic'), nvidia: store.keyInfo('nvidia') },
+    smtp: store.smtp(),
     roadmap: store.roadmap(),
     master: masterView(),
     // What an assistant with no model of its own runs on, per provider ('' = the tool chooses).
@@ -404,6 +405,14 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
       const rows = activity ? activity.removeConversation(site, key) : 0;
       return send(res, 200, { ok: true, removed, rows });
     }
+    if (method === 'GET' && path === '/admin/api/workload') {
+      return send(res, 200, {
+        ...activity.workload(),
+        syncJobs: github?.syncJobs || 0,
+        queued: (github?.chats?.size || 0) + (github?.pending?.size || 0),
+        alerts: store.pendingAlerts || 0
+      });
+    }
     if (method === 'DELETE' && path === '/admin/api/activity') { if (activity) activity.clear(); return send(res, 200, { ok: true }); }
     if (method === 'GET' && path === '/admin/api/activity') {
       const query = new URL(req.url || '/', 'http://localhost').searchParams;
@@ -506,6 +515,7 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
         }
       }
     }
+    if (method === 'GET' && path === '/admin/api/master') return send(res, 200, masterView());
     if (method === 'PUT' && path === '/admin/api/master') {
       store.setMaster(body);
       return send(res, 200, masterView());
@@ -525,6 +535,11 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
     if (method === 'PUT' && path === '/admin/api/timeouts') {
       store.setTimeouts(body.timeouts);
       return send(res, 200, { ...(config.timeouts || {}) });
+    }
+    if (method === 'PUT' && path === '/admin/api/smtp') return send(res, 200, store.setSmtp(body));
+    if (method === 'POST' && path === '/admin/api/smtp/test') {
+      await store.testSmtp();
+      return send(res, 200, { ok: true });
     }
     if (method === 'PUT' && path === '/admin/api/roadmap') {
       return send(res, 200, { roadmap: store.setRoadmap(body.roadmap) });

@@ -241,7 +241,9 @@ export function createAjmcpServer(config, { fetchFn = fetch, agentRunner = runAg
     const logRoute = isAssistantMcp ? '/assistants/mcp' : path;
     let status = 500;
     const note = {};   // bounded admin audit details; never credentials or arbitrary request bodies
-    const live = path.startsWith('/v1/') || path === '/mcp' || isAssistantMcp || path === '/github/webhook' ? activity.start({ t: new Date().toISOString(), requestId: id, method: req.method, route: logRoute }, note) : null;
+    const adminTest = req.method === 'POST' && path.startsWith('/admin/api/') && path.endsWith('/test');
+    const live = adminTest ? activity.start({ t: new Date().toISOString(), requestId: id, route: 'admin test' }, note)
+      : path.startsWith('/v1/') || path === '/mcp' || isAssistantMcp || path === '/github/webhook' ? activity.start({ t: new Date().toISOString(), requestId: id, method: req.method, route: logRoute }, note) : null;
     try {
       // Health probes reach the pod using its internal IP/Host, not the public OpenShift Route.
       // No secrets or tenant information are exposed by these probe endpoints.

@@ -2,6 +2,23 @@
 
 The admin UI has a persistent **Settings → Roadmap** checklist. Checked state and new items are stored in `DATA_DIR/settings.json`.
 
+## AI provider routing
+
+1. [x] Separate master routing buttons from provider credentials.
+2. [x] Exclude disabled providers from master choices and fallbacks.
+3. [x] Persist successful quota failover and move exhausted choices last.
+4. [x] Check outbound email support. AJMCP initially lacked a mail transport.
+5. [x] Add Zoho SMTP settings and password handling.
+6. [x] Send test messages and optional saved failover alerts.
+7. [ ] Verify Zoho delivery and failover in the running application.
+
+8. [x] Identify running insurance and other API requests.
+9. [x] Show live workload, idle time and pending sync.
+10. [x] Add workload regression coverage and check syntax.
+11. [x] Expand Activity to full screen with category tiles and All selected initially.
+
+Manual verification pending.
+
 ## Insurance request handling
 
 1. [x] Queue CLI requests and distinguish local capacity errors.

@@ -114,7 +114,8 @@ export function providerChain(site, config, now = Date.now()) {
   }
   const at = chain.findIndex((s) => s.provider === 'nvidia');
   const backup = at >= 0 && nvidiaBackup(chain[at].model, config);
-  if (backup) chain.splice(at + 1, 0, { ...chain[at], model: backup, standInFor: chain[at] }); // used only when the first one hit its limit
+  // An explicit master order takes priority over NVIDIA's implicit second model.
+  if (backup) chain.splice(site.masterApplied ? chain.length : at + 1, 0, { ...chain[at], model: backup, standInFor: chain[at] }); // used only when the first one hit its limit
   return [...chain.filter((s) => !cooling(s, now)), ...chain.filter((s) => cooling(s, now))];
 }
 
@@ -122,6 +123,14 @@ export function providerChain(site, config, now = Date.now()) {
 export async function withFallback(site, config, call, { now = Date.now } = {}) {
   const start = now();
   const chain = providerChain(site, config, start);
+  const expected = config.master;
+  const routing = masterOf(config);
+  const exhausted = new Set();
+  const choice = s => MASTER_PROVIDERS.find(p => PROVIDER_OF[p] === s.provider && poolOf(s.provider, choiceModel(p, config)) === poolOf(s.provider, s.model));
+  const trackLimit = (s, code) => {
+    if (!s.standInFor && (code === 'cli_usage_limit' || USED_UP.has(code))) exhausted.add(choice(s));
+  };
+  for (const s of chain) if (cooling(s, start)) trackLimit(s, entryOf(s).code);
   const failed = [];
   const total = config.longMs || TOTAL_MS;
   let queueError;
@@ -146,6 +155,16 @@ export async function withFallback(site, config, call, { now = Date.now } = {}) 
       }
       const reply = await call(candidate, limits);
       noteSuccess(candidate);
+      // Persist only after a replacement answers. Never rotate on a timeout or a per-assistant call.
+      if (site.masterApplied && exhausted.has(routing.provider) && !candidate.standInFor && config.promoteMaster) {
+        const winner = choice(candidate);
+        if (winner !== routing.provider && routing.fallback.includes(winner)) {
+          const rest = [...new Set([routing.provider, ...routing.fallback])].filter(p => p !== winner);
+          const order = [winner, ...rest.filter(p => !exhausted.has(p)), ...rest.filter(p => exhausted.has(p))];
+          try { config.promoteMaster(expected, winner, order); }
+          catch (error) { console.error('Master promotion failed', error.code || error.message); }
+        }
+      }
       return trail(candidate) ? { ...reply, fallback: trail(candidate), modelFailures: failed.map((item) => publicFailure(item.site, item.error, config)) } : reply;
     } catch (error) {
       if (!error || typeof error.code !== 'string' || error.name === 'InputError') throw error;
@@ -154,6 +173,7 @@ export async function withFallback(site, config, call, { now = Date.now } = {}) 
         failed.push({ site: candidate, error });
         continue;
       }
+      trackLimit(candidate, error.code);
       noteFailure(candidate, error, now());
       failed.push({ site: candidate, error });
       if (!last) console.info(JSON.stringify({ event: 'ai_fallback', site: site.id, from: candidate.provider, model: candidate.model, error: error.code, to: chain[i + 1].provider, ...(error.limit?.until ? { until: new Date(error.limit.until).toISOString() } : {}) }));

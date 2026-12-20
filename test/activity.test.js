@@ -39,3 +39,22 @@ test('clear empties the list', () => {
   log.clear();
   assert.equal(log.list().length, 0);
 });
+
+test('workload tracks overlapping requests independently of history and quiet polls', () => {
+  const log = new ActivityLog();
+  const poll = log.start({ route: '/v1/followups/due' }, {});
+  const insurance = log.start({ route: '/v1/assistant' }, { purpose: 'insurance', subject: 'private' });
+  const chat = log.start({ route: '/v1/chat' }, {});
+  log.clear();
+  assert.deepEqual(log.workload(insurance.start + 4000), {
+    count: 2, elapsed: 4000, purpose: 'insurance', route: '/v1/assistant'
+  });
+  log.end(insurance);
+  assert.equal(log.workload().route, '/v1/chat');
+  log.end(chat);
+  const idle = log.idleSince;
+  log.end(poll);
+  log.end(log.start({ route: '/v1/filter/check' }, {}));
+  assert.equal(log.workload().count, 0);
+  assert.equal(log.workload(idle + 240000).elapsed, 240000);
+});

@@ -16,7 +16,11 @@ function cleanTranscript(raw) {
   return out.length ? out : undefined;
 }
 
+// Routine AJOps polling should never reset the idle clock.
+const isWork = live => !['/v1/filter/check', '/v1/followups/due'].includes(live.base.route);
+
 export class ActivityLog {
+  idleSince = Date.now();
   constructor(max = 300) { this.max = max; this.items = []; this.running = new Set(); this.since = new Date().toISOString(); }
 
   add(entry) {
@@ -61,7 +65,20 @@ export class ActivityLog {
     this.running.add(live);
     return live;
   }
-  end(live) { this.running.delete(live); }
+  end(live) {
+    if (this.running.delete(live) && isWork(live)) this.idleSince = Date.now();
+  }
+
+  workload(now = Date.now()) {
+    const jobs = [...this.running].filter(isWork);
+    const oldest = jobs[0];
+    return {
+      count: jobs.length,
+      elapsed: Math.max(0, now - (oldest?.start ?? this.idleSince)),
+      purpose: oldest?.note?.purpose || '',
+      route: oldest?.base.route || ''
+    };
+  }
 
   /** Newest first. `problemsOnly` keeps entries that failed (status >= 400 or an error code). */
   list({ limit = 100, problemsOnly = false } = {}) {

@@ -42,6 +42,7 @@ export class GitHubSync {
     this.pending = new Map();      // siteId -> reason
     this.timer = null;
     this.busy = Promise.resolve();
+    this.syncJobs = 0;
     // lastPush / lastPull / lastPoll / lastChats are kept in the store (remember()) so they survive a restart.
     this.status = { lastPush: null, lastPull: null, lastChats: null, lastError: '', unknownFolders: [], rejected: [], ...(store.githubStatus ? store.githubStatus() : {}) };
     this.chats = new Map();        // chat file path -> markdown (latest full transcript wins)
@@ -235,7 +236,8 @@ export class GitHubSync {
   }
 
   serial(task) {
-    this.busy = this.busy.then(task).catch((error) => { this.status.lastError = String(error.message || error); this.log('github_sync_error', this.status.lastError); });
+    this.syncJobs++;
+    this.busy = this.busy.then(task).finally(() => { this.syncJobs--; }).catch((error) => { this.status.lastError = String(error.message || error); this.log('github_sync_error', this.status.lastError); });
     return this.busy;
   }
 

@@ -317,15 +317,20 @@ label.check input { width: auto; min-height: 0; }
 .controls .fold .sub { padding: 8px; }
 .controls .fold .actions.mt { margin-top: 6px; }
 @media (min-width: 901px) { .controls details.fold[open] { width: 340px; } }
-.rail-launch { position: fixed; right: 16px; bottom: 16px; z-index: 30; display: inline-flex; align-items: center; gap: 6px;
+.rail-launch { max-width: calc(100vw - 32px); flex-wrap: wrap; position: fixed; right: 16px; bottom: 16px; z-index: 30; display: inline-flex; align-items: center; gap: 6px;
   box-shadow: var(--shadow); }
 .rail-launch .activity-new { background: #c52232; color: white; border-radius: 999px; padding: 2px 7px; font-size: 12px; font-weight: 600; }
 .rail-launch[hidden] { display: none; }
-.rail { display: none; position: fixed; top: 8px; right: 8px; bottom: 8px; z-index: 40; width: min(1040px, calc(100vw - 16px));
-  overflow: auto; padding: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
-  box-shadow: 0 10px 40px rgba(0, 0, 0, .22); }
+body:has(.rail.open) { overflow: hidden; }
+.rail { display: none; position: fixed; inset: 0; z-index: 60; overflow: auto; overscroll-behavior: contain;
+  padding: clamp(12px, 2vw, 32px); background: var(--card); }
+.activity-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(130px, 44%), 1fr)); gap: 10px; margin: 14px 0; }
+.activity-tiles button { display: grid; gap: 4px; text-align: left; padding: 12px 16px; background: var(--field); color: var(--muted); font-weight: 600; }
+.activity-tiles strong { color: var(--ink); font-size: 24px; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.activity-tiles button[aria-pressed=true] { background: var(--grad); color: white; border-color: transparent; }
+.activity-tiles button[aria-pressed=true] strong { color: inherit; }
 .rail.open { display: block; }
-.rail > h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 8px; display: flex; align-items: center; gap: 8px; }
+.rail > h2 { flex-wrap: wrap; font-size: 17px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 8px; display: flex; align-items: center; gap: 8px; }
 .rail > h2 .grow { flex: 1; }
 .rail .pin { min-height: 28px; padding: 3px 10px; font-size: 16px; line-height: 1; text-transform: none; letter-spacing: 0; }
 @media (max-width: 900px) { .controls { grid-template-columns: 1fr; } }

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { tokenHash } from './auth.js';
 import { LIMITS } from './knowledge.js';
+import { sendSmtp, smtpProfile, smtpView } from './smtp.js';
 import { MASTER_PROVIDERS, DEFAULT_FALLBACK_ORDER, emptyMaster, fitsChoice } from './master.js';
 import { siteToPackage } from './package.js';
 
@@ -103,7 +104,7 @@ function cleanGithubStatus(raw = {}) {
 
 // The master switch as stored: '' (off) or one of MASTER_PROVIDERS, an optional model per provider, and the fallback order
 // ([] = no fallback). An input without an order (older settings file, or a client that only flips the switch) keeps `order`.
-function cleanMaster(input, order = DEFAULT_FALLBACK_ORDER) {
+function cleanMaster(input, order = DEFAULT_FALLBACK_ORDER, disabled = input?.disabled || []) {
   const provider = String(input?.provider ?? '').trim().toLowerCase();
   if (provider && !MASTER_PROVIDERS.includes(provider)) throw new StoreError('invalid_master_provider');
   const models = emptyMaster().models;
@@ -114,7 +115,9 @@ function cleanMaster(input, order = DEFAULT_FALLBACK_ORDER) {
   }
   const fallback = input?.fallback === undefined ? order : input.fallback;
   if (!Array.isArray(fallback) || !fallback.every((p) => MASTER_PROVIDERS.includes(p))) throw new StoreError('invalid_fallback_order');
-  return { provider, models, fallback: [...new Set(fallback)] };
+  if (!Array.isArray(disabled) || disabled.some(p => !MASTER_PROVIDERS.includes(p))) throw new StoreError('invalid_master_provider');
+  if (disabled.includes(provider)) throw new StoreError('master_provider_disabled');
+  return { provider, models, disabled, fallback: [...new Set(fallback)].filter(p => !disabled.includes(p)) };
 }
 /** Settings from before Antigravity became two choices: one that ran on a Gemini model is now 'gemini'. */
 function loadMaster(saved) {
@@ -191,8 +194,22 @@ function toStored(site) {
  * Until something is saved, the seed sites file and environment keys stay in force.
  */
 export class SettingsStore {
+  pendingAlerts = 0;
+
   constructor(config) {
     this.config = config;
+    config.promoteMaster = (expected, provider, fallback) => {
+      // Ignore late completions after an admin edit or another request's promotion.
+      if (config.master !== expected) return;
+      this.write({ ...this.state, master: { ...expected, provider, fallback } });
+      if (this.state.smtp?.enabled) {
+        const change = { from: expected.provider, provider, fallback, model: expected.models?.[provider] };
+        this.pendingAlerts++;
+        void sendSmtp(this.state.smtp, change)
+          .catch(() => console.error('SMTP failover alert failed'))
+          .finally(() => { this.pendingAlerts--; });
+      }
+    };
     this.file = config.dataDir ? join(config.dataDir, 'settings.json') : '';
     this.env = { openai: config.openaiApiKey, anthropic: config.anthropicApiKey, nvidia: config.nvidiaApiKey, claude: config.claudeOauthToken, copilot: config.copilotToken, muse: config.museToken, nvidiaModel: config.nvidiaModel || '', passwordHash: config.adminPasswordHash };
     this.envMaster = { provider: config.master ? config.master.provider : '', models: { ...emptyMaster().models, ...(config.master ? config.master.models : {}) }, fallback: [...((config.master && config.master.fallback) || [])] };
@@ -219,6 +236,7 @@ export class SettingsStore {
       apiTokens: cleanApiTokens(data.apiTokens),
       github: cleanGithub(data.github),
       githubStatus: cleanGithubStatus(data.githubStatus),
+      smtp: smtpProfile(data.smtp) || undefined,
       roadmap: cleanRoadmap(data.roadmap ?? DEFAULT_ROADMAP)
     };
     this.apply();
@@ -245,7 +263,7 @@ export class SettingsStore {
     try {
       mkdirSync(this.config.dataDir, { recursive: true });
       const tmp = `${this.file}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ sites: next.sites, keys: next.keys, passwordHash: next.passwordHash, passwordBase: next.passwordBase, master: next.master, nvidiaModel: next.nvidiaModel || '', timeouts: next.timeouts, connections: next.connections || [], apiTokens: next.apiTokens || [], github: next.github || cleanGithub(), githubStatus: cleanGithubStatus(next.githubStatus), roadmap: next.roadmap || [] }, null, 2) + '\n', { mode: 0o600 });
+      writeFileSync(tmp, JSON.stringify({ sites: next.sites, keys: next.keys, passwordHash: next.passwordHash, passwordBase: next.passwordBase, master: next.master, smtp: next.smtp, nvidiaModel: next.nvidiaModel || '', timeouts: next.timeouts, connections: next.connections || [], apiTokens: next.apiTokens || [], github: next.github || cleanGithub(), githubStatus: cleanGithubStatus(next.githubStatus), roadmap: next.roadmap || [] }, null, 2) + '\n', { mode: 0o600 });
       renameSync(tmp, this.file);
     } catch (error) {
       if (error instanceof StoreError) throw error;
@@ -563,8 +581,19 @@ export class SettingsStore {
 
   /** The master AI switch: provider '' (off) or one of MASTER_PROVIDERS, plus an optional model for each. */
   setMaster(input) {
+    const current = this.state.master || this.envMaster;
+    if (input?.toggle) {
+      const { key, enabled } = input.toggle;
+      if (!MASTER_PROVIDERS.includes(key) || typeof enabled !== 'boolean') throw new StoreError('invalid_master_provider');
+      const disabled = (current.disabled || []).filter(p => p !== key);
+      if (!enabled) disabled.push(key);
+      const fallback = current.fallback.filter(p => !disabled.includes(p));
+      const provider = disabled.includes(current.provider) ? fallback[0] || '' : current.provider;
+      this.write({ ...this.state, master: { ...current, disabled, provider, fallback } });
+      return;
+    }
     for (const p of MASTER_PROVIDERS) if (!fitsChoice(p, String(input?.models?.[p] ?? '').trim())) throw new StoreError(p === 'gemini' ? 'choose_a_gemini_model_here' : 'choose_a_claude_or_gpt_model_here');
-    this.write({ ...this.state, sites: this.state.sites ?? this.sites(), master: cleanMaster(input, (this.state.master || this.envMaster).fallback) });
+    this.write({ ...this.state, sites: this.state.sites ?? this.sites(), master: cleanMaster(input, current.fallback, current.disabled || []) });
   }
 
   /** Default NVIDIA model; '' = back to NVIDIA_NIM_MODEL from the deployment. Never changes who uses NVIDIA. */
@@ -577,6 +606,21 @@ export class SettingsStore {
   /** Time limits in seconds, keyed by model id or provider; {} clears them all. */
   setTimeouts(input) {
     this.write({ ...this.state, sites: this.state.sites ?? this.sites(), timeouts: cleanTimeouts(input) });
+  }
+
+  smtp() { return smtpView(this.state.smtp); }
+
+  setSmtp(input) {
+    const smtp = smtpProfile(input, this.state.smtp);
+    if (!smtp) throw new StoreError('check_smtp_addresses_name_and_password');
+    this.write({ ...this.state, smtp });
+    return this.smtp();
+  }
+
+  async testSmtp() {
+    if (!this.state.smtp?.password) throw new StoreError('save_smtp_password_first');
+    try { await sendSmtp(this.state.smtp); }
+    catch (e) { throw new StoreError(e.code === 'EAUTH' ? 'smtp_authentication_failed' : 'smtp_send_failed', 502); }
   }
 
   roadmap() { return cleanRoadmap(this.state.roadmap); }
