@@ -77,11 +77,16 @@ async function loadUsage(only = '') {
   if (!only) usageLoading = true;
   for (const key of due) {
     usage[key] = { ...usage[key], tried: Date.now() };
-    try { usage[key].value = (await api(`/usage?provider=${key}${only ? '&refresh=1' : ''}`)).usage; } catch { /* keeps what was shown */ }
+    try {
+      const before = state?.master;
+      const result = await api(`/usage?provider=${key}${only ? '&refresh=1' : ''}`);
+      usage[key].value = result.usage;
+      if (state && state.master === before && result.master) state.master = result.master;
+    } catch { /* keeps what was shown */ }
   }
   if (!only) usageLoading = false;
   // Not while a field is being filled in: a redraw would drop what was typed.
-  if (state && (only || !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || ''))) render();
+  if (state && !app.querySelector('.slot-picked') && (only || !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || ''))) render();
 }
 const limitName = (w) => ({ weekly: 'Week', '5h': '5 hours' }[w] || w);
 const shortTime = (ms) => new Date(ms).toLocaleString([], { ...(new Date(ms).toDateString() === new Date().toDateString() ? {} : { month: 'short', day: 'numeric' }), hour: 'numeric', minute: '2-digit' });
@@ -562,20 +567,22 @@ function isSetUp(key) {
 setInterval(async () => {
   const bar = app.querySelector('.controls .master');
   const before = state?.master;
-  if (!before || !bar || document.hidden || bar.contains(document.activeElement)) return;
+  if (!before || !bar || document.hidden || bar.querySelector('input:focus, select:focus, .slot-picked')) return;
   try {
     const latest = await api('/master');
-    if (state?.master !== before || !bar.isConnected || bar.contains(document.activeElement)) return;
+    if (state?.master !== before || !bar.isConnected || bar.querySelector('input:focus, select:focus, .slot-picked')) return;
     if (JSON.stringify(before) === JSON.stringify(latest)) return;
     state.master = latest;
+    for (const [key, value] of Object.entries(latest.usage || {})) usage[key] = { value, tried: Date.now() };
+    app.querySelector('.quickbar')?.replaceWith(quickStatus());
     bar.replaceWith(masterBar());
+    app.querySelectorAll('[data-master-rank]').forEach(el => el.replaceWith(providerRank(el.dataset.masterRank)));
   } catch { /* retry on the next refresh */ }
 }, 30000);
 
 function masterBar() {
   const m = state.master || { provider: '', models: {}, sites: [] };
   const saveMaster = (provider, mm, text) => run(async () => { state.master = await api('/master', 'PUT', { provider, models: mm }); await refresh(); }, text);
-  const choose = (provider) => saveMaster(provider, m.models);
   const expanded = openSection === 'master';
   const toggle = () => {
     openSection = expanded ? null : 'master';
@@ -584,9 +591,9 @@ function masterBar() {
     card.replaceWith(panel);
     panel.querySelector('.master-toggle').focus();
   };
-  const { row, fields } = fallbackRow(m, expanded, choose);
+  const { row, fields } = fallbackRow(m, expanded);
   const heading = h('button', { type: 'button', class: 'master-toggle', 'aria-expanded': String(expanded), onclick: toggle },
-    h('strong', null, 'AI master switch'), expanded ? collapseLabel() : row);
+    h('strong', null, 'MASTER SWITCH'), expanded ? collapseLabel() : row);
   const card = h('section', { class: 'card master' + (m.provider ? ' is-on' : '') },
     h('div', { class: 'mhead' }, heading, expanded ? row : null));
   if (!expanded) return card;
@@ -598,7 +605,7 @@ function masterBar() {
     const pick = h('input', { list: 'mmodels', placeholder: blankModel(m.defaults[m.provider]), 'aria-label': 'Model', value: m.models[m.provider] || '' });
     const list = h('datalist', { id: 'mmodels' });
     if (models[providerKey]) choiceModels(m.provider).forEach((id) => list.append(modelOption(providerKey, id)));
-    else modelIds(providerKey).then((ids) => { models[providerKey] = ids; if (state) render(); }).catch(() => { models[providerKey] = []; });
+    else modelIds(providerKey).then((ids) => { models[providerKey] = ids; if (state && !app.querySelector('.slot-picked')) render(); }).catch(() => { models[providerKey] = []; });
     // Saves as soon as a model is picked or typed (change fires on selection and on leaving the field).
     pick.addEventListener('change', () => { if (pick.value.trim() !== (m.models[m.provider] || '')) saveMaster(m.provider, { ...m.models, [m.provider]: pick.value.trim() }, 'Master model saved'); });
     const diff = (m.sites || []).filter((s) => s.own !== s.running);
@@ -608,17 +615,20 @@ function masterBar() {
   return card;
 }
 
+function masterOrder(m) {
+  return [m.provider, ...(m.fallback || []).filter(key => key !== m.provider)];
+}
+
 /** Fallback order: 1 = what the switch is set to, then who takes over, in order. Every change saves at once. */
-function fallbackRow(m, expanded, choose) {
+function fallbackRow(m, expanded) {
   const name = (key) => (MASTER_CHOICES.find(([k]) => k === key) || [0, key])[1];
-  const stored = m.fallback || [];
-  const order = stored.filter((k) => k !== m.provider);
-  const save = (next) => run(async () => {
-    // The main AI keeps a place in the saved order, so it stays a fallback when the switch moves to another one.
-    const fallback = stored.includes(m.provider) ? [m.provider, ...next] : next;
-    state.master = await api('/master', 'PUT', { provider: m.provider, models: m.models, fallback }); await refresh();
-  }, next.length ? 'Fallback order saved' : 'Fallback turned off');
-  const move = (i, by) => { const next = [...order]; [next[i], next[i + by]] = [next[i + by], next[i]]; save(next); };
+  const live = masterOrder(m);
+  const order = live.slice(1);
+  const preferred = masterOrder(m.preferred || m);
+  const save = (slots) => run(async () => {
+    state.master = await api('/master', 'PUT', { provider: slots[0], models: m.models, fallback: slots.filter(Boolean) });
+    await refresh();
+  }, 'Preferred order saved');
   const status = (key) => {
     const bad = m.health && m.health[key];
     if (bad) {
@@ -647,25 +657,69 @@ function fallbackRow(m, expanded, choose) {
     });
     return [pick, list];
   };
-  const icon = (label, title, onclick, disabled) => h('button', { type: 'button', class: 'fbtn', title, 'aria-label': title, onclick, disabled: disabled || null }, label);
-  const rest = MASTER_CHOICES.filter(([k]) => k && k !== m.provider && !order.includes(k) && !m.disabled?.includes(k) && isSetUp(k));
-  const keys = [m.provider, ...order, ...(m.provider ? [''] : []), ...rest.map(([key]) => key)];
-  const row = h('span', { class: 'seg' }, keys.map((key, i) => {
-    const ranked = i <= order.length;
-    const label = (ranked ? (i + 1) + ' ' : '') + name(key);
-    const cls = i === 0 ? 'on' : ranked ? 'ranked' : '';
-    if (!expanded) return h('span', { class: cls }, label);
-    const idx = i - 1;
-    return h('span', { class: 'provider ' + cls },
-      h('button', { type: 'button', 'aria-pressed': String(i === 0), title: i ? 'Use ' + name(key) : 'Current selection',
-        onclick: () => { if (i) choose(key); } }, label),
-      i && ranked ? [
-        icon('←', 'Move ' + name(key) + ' earlier', () => move(idx, -1), idx === 0),
-        icon('→', 'Move ' + name(key) + ' later', () => move(idx, 1), idx === order.length - 1),
-        icon('×', 'Remove ' + name(key) + ' from fallbacks', () => save(order.filter(k => k !== key)))
-      ] : key && !ranked ? icon('+', 'Add ' + name(key) + ' as fallback', () => save([...order, key])) : null);
-  }));
-  if (!expanded) return { row };
+  if (!expanded) return { row: h('span', { class: 'seg' }, live.map((key, i) =>
+    h('span', { class: i ? 'ranked' : 'on' }, (i + 1) + ' ' + name(key)))) };
+
+  const rest = MASTER_CHOICES.filter(([key]) => key && !preferred.includes(key) && !m.disabled?.includes(key) && isSetUp(key));
+  const row = h('div', { class: 'master-slots' });
+  const temporary = preferred.join() !== live.join();
+  if (temporary) row.append(h('strong', { class: 'meta' }, 'Preferred'));
+  let picked = null;
+  const clear = () => {
+    picked = null;
+    row.querySelectorAll('.slot-picked,.drop-here').forEach(el => el.classList.remove('slot-picked', 'drop-here'));
+  };
+  const place = (index) => {
+    const key = picked;
+    clear();
+    if (!key || preferred[index] === key) return;
+    const next = preferred.filter(p => p !== key);
+    if (!index && !next[0]) next.shift(); // replace Per assistant
+    next.splice(index, 0, key);
+    save(next);
+  };
+  function slot(key, index) {
+    const ranked = index >= 0;
+    const empty = key === null;
+    const box = h('span', { class: 'master-slot' + (ranked ? '' : ' spare') });
+    const pick = () => { clear(); picked = key; box.classList.add('slot-picked'); };
+    const label = h('button', { type: 'button', class: 'slot-label', draggable: key ? 'true' : 'false',
+      title: empty ? 'Drop a provider here' : key ? 'Drag or select ' + name(key) + ', then choose a slot' : 'Drop a provider here to enable the switch',
+      onclick: () => {
+        if (picked && ranked) place(index);
+        else if (picked === key) clear();
+        else if (key) pick();
+      },
+      ondragstart: e => {
+        if (!key) return;
+        pick();
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', key);
+      },
+      ondragend: clear
+    }, ranked ? h('b', null, String(index + 1)) : null, empty ? 'Drop here' : name(key));
+    box.append(label);
+    if (ranked) {
+      box.addEventListener('dragover', e => {
+        if (!picked) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        box.classList.add('drop-here');
+      });
+      box.addEventListener('dragleave', e => { if (!box.contains(e.relatedTarget)) box.classList.remove('drop-here'); });
+      box.addEventListener('drop', e => { e.preventDefault(); place(index); });
+    }
+    if (index > 0 && !empty) box.append(h('button', { type: 'button', class: 'fbtn', title: 'Remove ' + name(key),
+      onclick: () => save(preferred.filter(p => p !== key)) }, '×'));
+    if (!ranked) box.append(h('button', { type: 'button', class: 'fbtn', title: 'Add ' + name(key),
+      onclick: () => save([...preferred, key]) }, '+'));
+    row.append(box);
+  }
+  preferred.forEach(slot);
+  if (rest.length) slot(null, preferred.length);
+  if (preferred[0]) row.append(h('button', { type: 'button', class: 'per-assistant', onclick: () => save(['', ...preferred]) }, 'Per assistant'));
+  rest.forEach(([key]) => slot(key, -1));
+  if (temporary) row.append(h('span', { class: 'live-order' }, 'Live · ' + live.map((key, i) => (i + 1) + ' ' + name(key)).join(' · ')));
   const fields = h('div', { class: 'fborder' },
     m.provider ? status(m.provider) : null,
     order.length ? h('span', { class: 'meta' }, 'Fallback models') : null,
@@ -782,6 +836,12 @@ const VENDORS = [['openai', 'ChatGPT', 'OpenAI'], ['anthropic', 'Claude', 'Anthr
 let vendor = 'openai';
 const masterKey = key => ({ openai: 'codex', anthropic: 'claude', google: 'antigravity' })[key] || key;
 const disabledForMaster = key => state.master.disabled?.includes(masterKey(key));
+
+function providerRank(key) {
+  const rank = masterOrder(state.master).indexOf(masterKey(key)) + 1;
+  return h('span', { class: 'provider-rank' + (rank === 1 ? ' primary-rank' : ''),
+    'data-master-rank': key, title: rank ? 'MASTER SWITCH · ' + rank : null }, rank ? String(rank) : null);
+}
 
 function providerSwitch(key) {
   if (key === 'freebuff') return null;
@@ -949,8 +1009,8 @@ function providersView() {
   const list = h('nav', { class: 'tree vlist' }, VENDORS.map(([key, label, sub]) =>
     h('button', { type: 'button', class: 'tparent' + (key === vendor ? ' on' : ''), onclick: () => { vendor = key; render(); } },
       h('span', { class: 'dot ' + (vendorReady(key) ? 'ok' : 'no') }),
-      h('span', { class: 'tname' }, label, h('span', { class: 'meta vsub' }, disabledForMaster(key) ? 'Master disabled' : sub)))));
-  return [h('h2', null, h('span', { class: 'grow' }, `AI Providers · ${name} (${by})`), ...vendorPills(vendor), providerSwitch(vendor)),
+      h('span', { class: 'tname' }, providerRank(key), label, h('span', { class: 'meta vsub' }, disabledForMaster(key) ? 'Master disabled' : sub)))));
+  return [h('h2', null, h('span', { class: 'grow' }, 'AI Providers · ', providerRank(vendor), `${name} (${by})`), ...vendorPills(vendor), providerSwitch(vendor)),
     toolVersionsPanel(),
     h('div', { class: 'vsplit' }, list, h('div', { class: 'vbody' }, ...vendorBody(vendor)))];
 }
@@ -1143,7 +1203,7 @@ function nvidiaPanel() {
     const target = h('select', { 'aria-label': 'Assistant' }, h('option', { value: '' }, 'Choose an assistant'), state.sites.map((s) => h('option', { value: s.id }, s.id)));
     where.replaceChildren(
       h('h3', null, 'Where it is used'),
-      h('div', { class: 'doc' }, h('span', { class: 'grow' }, 'AI master switch ', h('span', { class: 'pill ' + (on ? 'on' : '') }, on ? 'on NVIDIA' : 'not on NVIDIA')), h('span', { class: 'meta' }, m.models.nvidia || 'default'),
+      h('div', { class: 'doc' }, h('span', { class: 'grow' }, 'MASTER SWITCH ', h('span', { class: 'pill ' + (on ? 'on' : '') }, on ? 'on NVIDIA' : 'not on NVIDIA')), h('span', { class: 'meta' }, m.models.nvidia || 'default'),
         h('button', { type: 'button', disabled: !id || m.models.nvidia === id, title: 'Model for when the switch is on NVIDIA. Does not turn the switch.', onclick: () => run(async () => { state.master = await api('/master', 'PUT', { provider: m.provider, models: { ...m.models, nvidia: id } }); await refresh(); }, 'NVIDIA model set for the master switch') }, 'Use picked model')),
       ...users.map((s) => h('div', { class: 'doc' }, h('span', { class: 'grow' }, s.id), h('span', { class: 'meta' }, s.model || 'default'))),
       h('div', { class: 'cmdrow mt' }, target, h('button', { type: 'button', disabled: !id, onclick: () => {
@@ -1290,18 +1350,18 @@ let checking = false;
 function workBadge() {
   const current = workload && Date.now() - checkedAt < 8000 ? workload : null;
   let label = checkedAt ? 'Status unavailable' : 'Checking…';
-  let color = '#475569';
+  let tone = 'unknown';
   if (current) {
     const { count, elapsed, queued, syncJobs, alerts } = current;
     const seconds = Math.floor(elapsed / 1000);
     const age = seconds < 60 ? seconds + 's' : seconds < 3600 ? Math.floor(seconds / 60) + 'm ' + seconds % 60 + 's' : Math.floor(seconds / 3600) + 'h ' + Math.floor(seconds / 60) % 60 + 'm';
-    label = count ? count + ' active · ' + kindOf(current).slice(0, 28) + ' · ' + age : syncJobs || queued || alerts ? '0 active requests' : 'Idle · ' + age;
+    label = count ? count + ' active · ' + kindOf(current).slice(0, 28) + ' · ' + age : syncJobs || queued || alerts ? '0 active requests' : 'IDLE · ' + age;
     if (syncJobs) label += ' · GitHub syncing';
     if (queued) label += ' · ' + queued + ' pending sync';
     if (alerts) label += ' · Sending email';
-    color = count || syncJobs || queued || alerts ? '#92400e' : '#067347';
+    tone = count || syncJobs || queued || alerts ? 'busy' : 'idle';
   }
-  return h('span', { class: 'work-status', style: 'background:' + color + ';color:white;padding:5px 10px;border-radius:16px;font-size:13px;font-weight:700;text-transform:none;letter-spacing:normal',
+  return h('span', { class: 'work-status ' + tone,
     title: 'This server · oldest active request or time since requests finished · checked every 3 seconds' }, label);
 }
 function paintWork() {
@@ -1421,7 +1481,22 @@ function setRailOpen(open) {
   railEl?.classList.toggle('open', open);
   paintRail();
 }
+function openActivityPanel() {
+  activity.problems = false;
+  setRailOpen(true);
+  loadActivity();
+}
+function activityShortcut() {
+  return h('kbd', null, 'Shift + A');
+}
 document.addEventListener('keydown', (e) => {
+  if (e.code === 'KeyA' && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (e.repeat || e.defaultPrevented || e.isComposing || activity.pinned || !railEl?.isConnected ||
+        e.target.isContentEditable || e.target.closest?.('input, textarea, select, [role="textbox"], dialog')) return;
+    e.preventDefault();
+    openActivityPanel();
+    return;
+  }
   if (e.key !== 'Escape' || e.isComposing || document.querySelector('dialog[open]')) return;
   if (activity.pinned) setRailOpen(false);
   openSection = null;
@@ -1433,7 +1508,7 @@ function activityRail() {
   if (!activity.loaded) loadActivity();
   ensureActivityTimer();
   railEl = h('aside', { class: 'rail' + (activity.pinned ? ' open' : '') });
-  railLaunchEl = h('button', { type: 'button', class: 'rail-launch', title: 'Show Activity', onclick: () => { activity.problems = false; setRailOpen(true); loadActivity(); } });
+  railLaunchEl = h('button', { type: 'button', class: 'rail-launch', title: 'Show Activity (Shift + A)', onclick: openActivityPanel });
   paintRail();
   return h('div', { class: 'rail-slot' }, railLaunchEl, railEl);
 }
@@ -1444,7 +1519,7 @@ function paintRail() {
     railLaunchEl.hidden = activity.pinned;
     if (activity.pinned && activity.loaded && !activity.error) markActivitySeen();
     const unseen = activity.entries.filter(e => !seenActivity?.has(activityKey(e))).length;
-    railLaunchEl.replaceChildren('Activity', workBadge());
+    railLaunchEl.replaceChildren('Activity', workBadge(), activityShortcut());
     if (unseen) railLaunchEl.append(h('span', { class: 'activity-new' }, unseen + ' new'));
     if (failed) railLaunchEl.append(h('span', { class: 'pill bad' }, failed + ' failed'));
   }
@@ -1580,6 +1655,8 @@ function activityContent() {
 function dashboard() {
   return [h('div', { class: 'dash' },
     h('div', { class: 'dash-main' },
+      h('button', { type: 'button', class: 'work-banner', 'aria-keyshortcuts': 'Shift+A', onclick: openActivityPanel },
+        workBadge(), h('span', null, 'Activity ', activityShortcut())),
       h('div', { class: 'controls' }, masterBar(), timeoutsPanel()),
       quickStatus(),
       ...sitesTab()),

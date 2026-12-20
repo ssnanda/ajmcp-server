@@ -17,6 +17,11 @@ The admin UI has a persistent **Settings → Roadmap** checklist. Checked state 
 10. [x] Add workload regression coverage and check syntax.
 11. [x] Expand Activity to full screen with category tiles and All selected initially.
 
+12. [x] Move ranked providers below 5% remaining behind available choices.
+13. [x] Restore saved priority after confirmed recovery.
+14. [x] Sync live ranks and add usage regression coverage.
+15. [x] Replace reorder arrows with numbered drag and drop slots.
+
 Manual verification pending.
 
 ## Insurance request handling

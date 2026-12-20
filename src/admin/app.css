@@ -112,9 +112,17 @@ section.card.master { display: grid; grid-template-columns: minmax(0, 1fr); padd
 .master-toggle::before { content: '▸'; color: var(--accent); }
 .master-toggle[aria-expanded="true"]::before { transform: rotate(90deg); }
 .master-toggle .seg > span { padding: 5px 9px; font-size: 13px; font-weight: 600; white-space: nowrap; }
-.seg .provider { display: inline-flex; align-items: center; }
-.seg .provider button { color: inherit; }
-.seg .provider button:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.master-slots, .master-slot { display: inline-flex; align-items: center; }
+.master-slots { flex-wrap: wrap; gap: 5px; min-width: 0; }
+.master-slot { border: 1px solid var(--line); border-radius: 9px; background: var(--field); }
+.master-slot.spare { border-style: dashed; background: transparent; }
+.master-slots button { padding: 4px 6px; min-height: 30px; border: 0; background: transparent; font-size: 13px; }
+.master-slot .slot-label { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; }
+.slot-label[draggable="true"] { cursor: grab; }
+.slot-label b { background: var(--grad); color: white; min-width: 21px; border-radius: 5px; line-height: 21px; }
+.master-slot.slot-picked { outline: 2px solid var(--accent); }
+.master-slot.drop-here { outline: 2px solid var(--violet); background: color-mix(in srgb, var(--violet) 16%, var(--card)); }
+.master-slots .live-order { flex-basis: 100%; color: var(--accent); font-size: 13px; font-weight: 700; }
 .seg .ranked { background: var(--field); color: var(--accent); }
 .seg .on { background: var(--violet); color: #fff; }
 .combo { position: relative; min-width: 0; }
@@ -265,6 +273,7 @@ label.check input { width: auto; min-height: 0; }
 
 .master .mhead { gap: 6px; align-items: center; }
 .master .seg { flex-wrap: wrap; }
+.master .seg > span, .master .fbstep { font-weight: 700; }
 .master .fborder:empty { display: none; }
 .master .fborder { gap: 4px 6px; }
 .master .fbstep { margin: 0; color: var(--ink); max-width: 100%; flex-wrap: wrap; gap: 4px; padding: 2px 5px; }
@@ -292,6 +301,9 @@ label.check input { width: auto; min-height: 0; }
 
 /* AI Providers list */
 .dot.ok { background: var(--green); } .dot.no { background: var(--orange); }
+.provider-rank:not(:empty) { display: inline-grid; place-items: center; min-width: 1.6em; height: 1.6em; margin-right: 6px;
+  border-radius: 6px; background: #315bc8; color: white; font-size: 12px; font-weight: 700; vertical-align: middle; }
+.provider-rank.primary-rank { background: #6835d8; }
 .vsub { display: block; font-weight: 400; }
 
 /* account */
@@ -308,6 +320,17 @@ label.check input { width: auto; min-height: 0; }
 /* dashboard: one column; Activity is a closed panel opened from the bottom-right button (app.js activityRail) */
 .dash { display: block; }
 .dash-main { min-width: 0; }
+.work-status { display: inline-block; background: #475569; color: white; padding: 5px 10px; border-radius: 10px;
+  font-size: 14px; font-weight: 750; font-variant-numeric: tabular-nums; text-transform: none; letter-spacing: normal; }
+.work-status.idle { background: #067347; }
+.work-status.busy { background: #92400e; }
+.work-banner { display: flex; width: 100%; align-items: center; justify-content: center; gap: 14px; flex-wrap: wrap;
+  margin-bottom: 12px; padding: 10px 16px; background: #475569; color: white; border: 0; box-shadow: var(--shadow); }
+.work-banner:has(.idle) { background: #067347; }
+.work-banner:has(.busy) { background: #92400e; }
+.work-banner .work-status { padding: 0; font-size: clamp(22px, 2.5vw, 34px); line-height: 1.25; white-space: normal; }
+.rail .work-status { padding: 8px 16px; font-size: clamp(19px, 2vw, 28px); }
+.work-banner kbd, .rail-launch kbd { display: inline-block; padding: 3px 7px; border: 1px solid currentColor; border-radius: 6px; font: 600 13px system-ui; }
 .controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: start; margin-bottom: 14px; }
 .controls > .card { margin: 0; }
 .controls .collapse-label { color: var(--accent); font-size: 12px; font-weight: 600; text-transform: none; letter-spacing: normal; text-decoration: underline; text-underline-offset: 2px; }

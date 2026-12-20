@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { aiUsage, openUsage, startUsageChecks, parseAgyUsage, parseClaudeUsage, parseCodexUsage } from '../src/ai-usage.js';
+import { SettingsStore } from '../src/store.js';
+import { aiUsage, remainingUsage, openUsage, startUsageChecks, parseAgyUsage, parseClaudeUsage, parseCodexUsage } from '../src/ai-usage.js';
 import { agyPicks } from '../src/cli.js';
 import { NvidiaUsage } from '../src/nvidia-usage.js';
 import { clearHealth, healthView, noteFailure, providerChain } from '../src/fallback.js';
@@ -100,4 +101,62 @@ test('Antigravity offers one Claude and one Gemini model', () => {
   assert.deepEqual(agyPicks(['gemini-4-neon-high', 'gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-pro-orchestrator-neon', 'claude-opus-5-5-low', 'claude-opus-5-5-medium', 'claude-sonnet-5-5-medium']),
     ['claude-opus-5-5-medium', 'gemini-4-neon-medium']);
   assert.deepEqual(agyPicks(['new-a', 'new-b', 'new-a']), ['new-a', 'new-b']);
+});
+
+test('temporary ranks follow usage, preserve model edits and restore the latest preferred order', () => {
+  clearHealth();
+  const dataDir = mkdtempSync(join(tmpdir(), 'ajmcp-order-'));
+  for (const [dir, file] of [['.codex', 'auth.json'], ['.gemini', 'jetski-standalone-oauth-token']]) {
+    mkdirSync(join(dataDir, 'home', dir), { recursive: true });
+    writeFileSync(join(dataDir, 'home', dir, file), 'x');
+  }
+  const config = { sites: [], dataDir, claudeOauthToken: 't' };
+  const store = new SettingsStore(config);
+  const fallback = ['antigravity', 'claude', 'codex'];
+  store.setMaster({ provider: 'antigravity', fallback });
+  config.updateUsage({ antigravity: 1, claude: 4, codex: 60, gemini: 53 });
+  assert.equal(config.master.provider, 'codex');
+  assert.deepEqual(config.master.fallback, ['codex', 'antigravity', 'claude']);
+  store.setMaster({ provider: 'codex', models: { codex: 'custom' } });
+  assert.equal(store.state.master.provider, 'antigravity');
+  config.updateUsage({ claude: 5 });
+  assert.deepEqual(config.master.fallback, ['claude', 'codex', 'antigravity']);
+  config.updateUsage({ antigravity: 100 });
+  assert.equal(config.master.provider, 'antigravity');
+  assert.deepEqual(config.master.fallback, fallback);
+  assert.equal(config.master.models.codex, 'custom');
+  config.updateUsage({ antigravity: 2, claude: 1, codex: 0 });
+  assert.deepEqual(config.master.fallback, fallback);
+  store.setMaster({ provider: 'claude', fallback: ['claude', 'antigravity', 'codex'] });
+  config.updateUsage({ codex: 50 });
+  assert.equal(config.master.provider, 'codex');
+  config.updateUsage({ claude: 90, antigravity: 70 });
+  assert.equal(config.master.provider, 'claude');
+  store.setMaster({ provider: '', fallback: ['claude', 'codex'] });
+  config.updateUsage({ claude: 1 });
+  assert.equal(config.master.provider, '');
+  assert.deepEqual(config.master.fallback, ['codex', 'claude']);
+});
+
+test('a low window is rechecked at reset and a failed read does not restore priority', async () => {
+  openUsage('');
+  let time = 100000;
+  let calls = 0;
+  const config = { claudeOauthToken: 't' };
+  const options = { now: () => time, call: async () => {
+    calls++;
+    if (calls === 2) return '';
+    return JSON.stringify({ type: 'rate_limit_event', rate_limit_info: {
+      unifiedWindows: { five_hour: { utilization: calls === 1 ? 0.96 : 0.2, resetsAt: 110 }, seven_day: { utilization: 0.4 } }
+    } });
+  } };
+  await aiUsage(config, 'claude', options);
+  assert.equal(remainingUsage().claude, 4);
+  time = 110000;
+  await aiUsage(config, 'claude', options);
+  assert.equal(calls, 2);
+  assert.equal(remainingUsage().claude, 4);
+  await aiUsage(config, 'claude', { ...options, force: true });
+  assert.equal(remainingUsage().claude, 60);
+  openUsage('');
 });

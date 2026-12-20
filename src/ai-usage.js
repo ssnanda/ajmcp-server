@@ -118,14 +118,36 @@ function save() {
   } catch { /* still known in memory */ }
 }
 
+// Separate the two Antigravity allowances just as the admin does.
+export function usageSnapshot() {
+  return Object.fromEntries([...cache].filter(([, hit]) => hit.value).map(([key, hit]) => [key, hit.value]));
+}
+
+export function remainingUsage() {
+  const left = {};
+  for (const [name, hit] of cache) {
+    for (const group of hit.value?.groups || []) {
+      const key = name === 'antigravity' && group.pool !== 'claude' ? 'gemini' : name;
+      for (const limit of group.limits || []) {
+        if (Number.isFinite(limit.left)) left[key] = Math.min(left[key] ?? 100, limit.left);
+      }
+    }
+  }
+  return left;
+}
+
 /** Reads every signed-in subscription when its numbers are due, one after the other. */
 export function startUsageChecks(config, { every = MINUTE, ...options } = {}) {
   openUsage(config.dataDir);
+  config.updateUsage?.(remainingUsage());
   let busy = false;
   const tick = async () => {
     if (busy) return;
     busy = true;
-    try { for (const name of USAGE_PROVIDERS) await aiUsage(config, name, options); } finally { busy = false; }
+    try {
+      for (const name of USAGE_PROVIDERS) await aiUsage(config, name, options);
+      config.updateUsage?.(remainingUsage());
+    } finally { busy = false; }
   };
   const timer = setInterval(tick, every);
   timer.unref();
@@ -138,11 +160,25 @@ export function aiUsage(config, name, { force = false, call = run, now = Date.no
   if (!reader || !cliLoggedIn(config, reader.binary)) return Promise.resolve(null);
   if (running.has(name)) return running.get(name);
   const hit = cache.get(name);
-  if (!force && hit && now() - hit.at < (hit.ok ? reader.keep : RETRY_MS)) return Promise.resolve(hit.value);
+  // A known reset warrants a fresh reading even during the regular cache interval.
+  const resetDue = hit?.ok && hit.value.groups.some(g => g.limits.some(l =>
+    l.left < 5 && l.resetAt > hit.at && l.resetAt <= now()));
+  if (!force && !resetDue && hit && now() - hit.at < (hit.ok ? reader.keep : RETRY_MS)) return Promise.resolve(hit.value);
   const job = reader.read(config, call).catch(() => null).then((parsed) => {
+    // A partial report cannot prove that a previously low window has recovered.
+    if (parsed && hit?.value) {
+      for (const old of hit.value.groups) {
+        const group = parsed.groups.find(g => g.pool === old.pool && g.name === old.name);
+        const missing = old.limits.filter(l => l.left < 5 && !group?.limits.some(n => n.window === l.window));
+        if (group) group.limits.push(...missing);
+        else if (missing.length) parsed.groups.push({ ...old, limits: missing });
+      }
+    }
     const value = parsed ? { at: now(), ...parsed } : hit?.value || null;
     cache.set(name, { at: now(), ok: Boolean(parsed), value });
-    if (parsed) save();
+    if (parsed) {
+      save();
+    }
     return value;
   }).finally(() => running.delete(name));
   running.set(name, job);

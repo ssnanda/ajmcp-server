@@ -8,7 +8,7 @@ import { CliError, cliStatus, cliModels, isCliProvider, runCli, saveCodexAuth, s
 import { masterOf, applyMaster, choiceModel, defaultModel, describeModel, MASTER_LABELS, MASTER_PROVIDERS, PROVIDER_OF } from './master.js';
 import { createNvidia, NVIDIA_BASE } from './nvidia.js';
 import { nvidiaUsage } from './nvidia-usage.js';
-import { aiUsage, USAGE_PROVIDERS } from './ai-usage.js';
+import { aiUsage, usageSnapshot, remainingUsage, USAGE_PROVIDERS } from './ai-usage.js';
 import { clearHealth, healthView, isReady, noteFailure, nvidiaBackup, noteSuccess, openHealth } from './fallback.js';
 import { generateReply, listNvidiaModels, listOllamaModels, ProviderError, InputError } from './provider.js';
 import { APP_VERSION } from './version.js';
@@ -218,7 +218,10 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
   /** The master switch and what every site currently runs on (so the screen shows the real effect). */
   const masterView = () => {
     const m = masterOf(config);
+    const preferred = store.state?.master || store.envMaster || m;
     return {
+      preferred: { provider: preferred.provider, fallback: preferred.fallback },
+      usage: usageSnapshot(),
       disabled: config.master?.disabled || [], provider: m.provider, models: m.models, fallback: m.fallback, health: healthView(Date.now(), { nvidia: choiceModel('nvidia', config) }),
       defaults: Object.fromEntries(MASTER_PROVIDERS.map((p) => [p, defaultModel(p, config)])), nvidiaBackup: nvidiaBackup(m.models.nvidia, config),
       ready: Object.fromEntries(MASTER_PROVIDERS.map((p) => [p, isReady(PROVIDER_OF[p], config, m.models[p])])), label: m.provider ? MASTER_LABELS[m.provider] : '',
@@ -432,7 +435,9 @@ export function createAdmin({ config, store, stats, activity, convs = null, filt
     if (method === 'GET' && path === '/admin/api/usage') {
       const query = new URL(req.url, 'http://localhost').searchParams;
       if (!USAGE_PROVIDERS.includes(query.get('provider'))) throw new AdminError('invalid_provider');
-      return send(res, 200, { usage: await aiUsage(config, query.get('provider'), { force: query.get('refresh') === '1' }) });
+      const usage = await aiUsage(config, query.get('provider'), { force: query.get('refresh') === '1' });
+      config.updateUsage?.(remainingUsage());
+      return send(res, 200, { usage, master: masterView() });
     }
     if (method === 'GET' && path === '/admin/api/nvidia') return send(res, 200, nvidiaView());
     if (method === 'GET' && path === '/admin/api/nvidia/models') {

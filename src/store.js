@@ -4,7 +4,8 @@ import { randomBytes } from 'node:crypto';
 import { tokenHash } from './auth.js';
 import { LIMITS } from './knowledge.js';
 import { sendSmtp, smtpProfile, smtpView } from './smtp.js';
-import { MASTER_PROVIDERS, DEFAULT_FALLBACK_ORDER, emptyMaster, fitsChoice } from './master.js';
+import { isReady, healthView } from './fallback.js';
+import { PROVIDER_OF, MASTER_PROVIDERS, DEFAULT_FALLBACK_ORDER, emptyMaster, fitsChoice } from './master.js';
 import { siteToPackage } from './package.js';
 
 export class StoreError extends Error {
@@ -194,14 +195,46 @@ function toStored(site) {
  * Until something is saved, the seed sites file and environment keys stay in force.
  */
 export class SettingsStore {
+  remaining = {};
+
+  // Rebuild from the administrator's preference, never from the previous temporary order.
+  applyUsage() {
+    const preferred = this.state.master || this.envMaster;
+    const { provider, fallback, models } = preferred;
+    const order = [...new Set([provider, ...fallback].filter(Boolean))];
+    const low = order.filter(key => this.remaining[key] < 5);
+    let next = preferred;
+    if (low.length) {
+      const limits = healthView(Date.now(), models);
+      const available = order.filter(key => !low.includes(key) && !limits[key] &&
+        isReady(PROVIDER_OF[key], this.config, models[key]));
+      if (available.length) {
+        const ranked = [...available, ...order.filter(key => !available.includes(key) && !low.includes(key)), ...low];
+        next = { ...preferred, provider: provider ? ranked[0] : '', fallback: ranked };
+      }
+    }
+    const current = this.config.master;
+    if (current?.models !== next.models || current?.disabled !== next.disabled || current?.provider !== next.provider ||
+        current?.fallback?.join() !== next.fallback.join()) this.config.master = next;
+  }
+
   pendingAlerts = 0;
 
   constructor(config) {
     this.config = config;
+    config.updateUsage = remaining => {
+      this.remaining = { ...this.remaining, ...remaining };
+      this.applyUsage();
+    };
     config.promoteMaster = (expected, provider, fallback) => {
       // Ignore late completions after an admin edit or another request's promotion.
       if (config.master !== expected) return;
-      this.write({ ...this.state, master: { ...expected, provider, fallback } });
+      // A failover during a temporary rotation must not save the low choices at the end.
+      if (fallback.some(key => this.remaining[key] < 5)) {
+        this.applyUsage();
+      } else {
+        this.write({ ...this.state, master: { ...expected, provider, fallback } });
+      }
       if (this.state.smtp?.enabled) {
         const change = { from: expected.provider, provider, fallback, model: expected.models?.[provider] };
         this.pendingAlerts++;
@@ -253,7 +286,7 @@ export class SettingsStore {
     config.copilotToken = state.keys.copilot || env.copilot;
     config.museToken = state.keys.muse || env.muse;
     config.timeouts = state.timeouts || {};
-    config.master = state.master || this.envMaster; // the saved switch wins; otherwise the deploy's AI_MASTER_PROVIDER
+    this.applyUsage();
     // A password changed in the UI wins, unless the deploy script later issued a new one (--reset-admin).
     config.adminPasswordHash = state.passwordHash && state.passwordBase === env.passwordHash ? state.passwordHash : env.passwordHash;
   }
@@ -593,7 +626,10 @@ export class SettingsStore {
       return;
     }
     for (const p of MASTER_PROVIDERS) if (!fitsChoice(p, String(input?.models?.[p] ?? '').trim())) throw new StoreError(p === 'gemini' ? 'choose_a_gemini_model_here' : 'choose_a_claude_or_gpt_model_here');
-    this.write({ ...this.state, sites: this.state.sites ?? this.sites(), master: cleanMaster(input, current.fallback, current.disabled || []) });
+    // Editing only a model in the live order must not pin a temporary primary.
+    const modelEdit = input?.fallback === undefined && input?.provider === this.config.master?.provider;
+    const master = cleanMaster(modelEdit ? { ...input, provider: current.provider } : input, current.fallback, current.disabled || []);
+    this.write({ ...this.state, sites: this.state.sites ?? this.sites(), master });
   }
 
   /** Default NVIDIA model; '' = back to NVIDIA_NIM_MODEL from the deployment. Never changes who uses NVIDIA. */
