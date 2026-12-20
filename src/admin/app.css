@@ -113,8 +113,11 @@ section.card.master { display: grid; grid-template-columns: minmax(0, 1fr); padd
 .master-toggle[aria-expanded="true"]::before { transform: rotate(90deg); }
 .master-toggle .seg > span { padding: 5px 9px; font-size: 13px; font-weight: 600; white-space: nowrap; }
 .master-slots, .master-slot { display: inline-flex; align-items: center; }
-.master-slots { flex-wrap: wrap; gap: 5px; min-width: 0; }
-.master-slot { border: 1px solid var(--line); border-radius: 9px; background: var(--field); }
+.master-slots { flex: 1 1 0; flex-wrap: wrap; gap: 5px; min-width: 0; }
+@media (max-width: 720px) { .master-slots { flex-basis: 100%; } }
+.model-pop { position: absolute; z-index: 30; left: 0; top: calc(100% + 4px); width: min(280px, 80vw); padding: 6px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 30px rgba(0, 0, 0, .18); }
+.model-pop[hidden] { display: none; }
+.master-slot { position: relative; border: 1px solid var(--line); border-radius: 9px; background: var(--field); }
 .master-slot.spare { border-style: dashed; background: transparent; }
 .master-slots button { padding: 4px 6px; min-height: 30px; border: 0; background: transparent; font-size: 13px; }
 .master-slot .slot-label { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; }
@@ -122,7 +125,7 @@ section.card.master { display: grid; grid-template-columns: minmax(0, 1fr); padd
 .slot-label b { background: var(--grad); color: white; min-width: 21px; border-radius: 5px; line-height: 21px; }
 .master-slot.slot-picked { outline: 2px solid var(--accent); }
 .master-slot.drop-here { outline: 2px solid var(--violet); background: color-mix(in srgb, var(--violet) 16%, var(--card)); }
-.master-slots .live-order { flex-basis: 100%; color: var(--accent); font-size: 13px; font-weight: 700; }
+.master-slots .live-order { color: var(--accent); font-size: 13px; font-weight: 700; }
 .seg .ranked { background: var(--field); color: var(--accent); }
 .seg .on { background: var(--violet); color: #fff; }
 .combo { position: relative; min-width: 0; }
@@ -135,13 +138,7 @@ section.card.master { display: grid; grid-template-columns: minmax(0, 1fr); padd
 .nv-pick { display: grid; grid-template-columns: minmax(0, 1fr) 160px auto auto; gap: 8px; align-items: start; }
 .nv-error { color: var(--red); }
 @media (max-width: 720px) { .nv-pick { grid-template-columns: 1fr 1fr; } .nv-pick .combo { grid-column: 1 / -1; } }
-.mmodel { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
-.mmodel input { flex: 0 1 320px; width: auto; min-width: 0; }
-.fborder { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
-.fbstep { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 10px; font-weight: 600; }
 
-.fbstep b { color: var(--muted); }
-.fbstep .fbmodel { width: 215px; min-height: 28px; padding: 2px 6px; font-weight: 400; }
 .uselimit { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin: 4px 0; }
 .fbtn { padding: 2px 7px; min-width: 0; line-height: 1.2; }
 .mrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .mrow input { min-width: 260px; }
@@ -273,16 +270,9 @@ label.check input { width: auto; min-height: 0; }
 
 .master .mhead { gap: 6px; align-items: center; }
 .master .seg { flex-wrap: wrap; }
-.master .seg > span, .master .fbstep { font-weight: 700; }
-.master .fborder:empty { display: none; }
-.master .fborder { gap: 4px 6px; }
-.master .fbstep { margin: 0; color: var(--ink); max-width: 100%; flex-wrap: wrap; gap: 4px; padding: 2px 5px; }
-.master .fbstep .meta { overflow-wrap: anywhere; }
+.master .seg > span { font-weight: 700; }
 @media (min-width: 641px) {
   .master .seg button { min-height: 30px; padding: 4px 9px; font-size: 13px; }
-  .master .mmodel input { flex-basis: 250px; min-height: 30px; padding: 4px 8px; }
-  .master .fbstep { font-size: 13px; }
-  .master .fbmodel { width: 178px; }
   .master .fbtn { min-width: 26px; min-height: 28px; padding: 2px 4px; }
 }
 .mmore > summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-weight: 600; color: var(--muted); }

@@ -100,11 +100,6 @@ function usageLeft(key) {
   if (!limits.length) return null;
   return { left: Math.min(...limits.map((l) => l.left)), title: limits.map((l) => `${l.name}: ${limitName(l.window)} ${l.left}% left`).join(' · ') };
 }
-function usagePill(key) {
-  const u = usageLeft(key);
-  return u && leftPill(u.left, `${u.left}% left`, u.title);
-}
-
 function usageBox(key, note) {
   const u = usage[usageKey(key)] && usage[usageKey(key)].value;
   return h('div', { class: 'sub' },
@@ -582,7 +577,6 @@ setInterval(async () => {
 
 function masterBar() {
   const m = state.master || { provider: '', models: {}, sites: [] };
-  const saveMaster = (provider, mm, text) => run(async () => { state.master = await api('/master', 'PUT', { provider, models: mm }); await refresh(); }, text);
   const expanded = openSection === 'master';
   const toggle = () => {
     openSection = expanded ? null : 'master';
@@ -591,27 +585,14 @@ function masterBar() {
     card.replaceWith(panel);
     panel.querySelector('.master-toggle').focus();
   };
-  const { row, fields } = fallbackRow(m, expanded);
-  const heading = h('button', { type: 'button', class: 'master-toggle', 'aria-expanded': String(expanded), onclick: toggle },
-    h('strong', null, 'MASTER SWITCH'), expanded ? collapseLabel() : row);
+  const row = fallbackRow(m, expanded);
+  const sites = m.sites || [];
+  const switched = sites.filter((s) => s.own !== s.running).length;
+  const heading = h('button', { type: 'button', class: 'master-toggle', 'aria-expanded': String(expanded), onclick: toggle,
+    title: (expanded ? 'Collapse' : 'Expand') + (m.provider ? ` · ${sites.length} on ${m.label}` + (switched ? ` · ${switched} switched` : '') : '') },
+    h('strong', null, 'MASTER SWITCH'), expanded ? null : row);
   const card = h('section', { class: 'card master' + (m.provider ? ' is-on' : '') },
     h('div', { class: 'mhead' }, heading, expanded ? row : null));
-  if (!expanded) return card;
-  const kids = [];
-  if (m.provider) {
-    const providerKey = MASTER_PROVIDER[m.provider];
-    const ready = m.provider === 'ollama' ? state.ollama && state.ollama.tunnelConnected : m.provider === 'nvidia' ? state.keys.nvidia.set : cli && cli[m.provider] && cli[m.provider].loggedIn;
-    const readyText = ready ? 'Ready' : (m.provider === 'ollama' ? 'Disconnected' : m.provider === 'nvidia' ? 'API key needed' : 'Login needed');
-    const pick = h('input', { list: 'mmodels', placeholder: blankModel(m.defaults[m.provider]), 'aria-label': 'Model', value: m.models[m.provider] || '' });
-    const list = h('datalist', { id: 'mmodels' });
-    if (models[providerKey]) choiceModels(m.provider).forEach((id) => list.append(modelOption(providerKey, id)));
-    else modelIds(providerKey).then((ids) => { models[providerKey] = ids; if (state && !app.querySelector('.slot-picked')) render(); }).catch(() => { models[providerKey] = []; });
-    // Saves as soon as a model is picked or typed (change fires on selection and on leaving the field).
-    pick.addEventListener('change', () => { if (pick.value.trim() !== (m.models[m.provider] || '')) saveMaster(m.provider, { ...m.models, [m.provider]: pick.value.trim() }, 'Master model saved'); });
-    const diff = (m.sites || []).filter((s) => s.own !== s.running);
-    kids.push(h('div', { class: 'mmodel' }, h('span', { class: 'meta' }, 'Model'), pick, list, h('span', { class: 'pill ' + (ready ? 'on' : 'off') }, readyText), h('span', { class: 'meta' }, `${(m.sites || []).length} on ${m.label}` + (diff.length ? ` · ${diff.length} switched` : ''))));
-  }
-  card.append(...kids, fields);
   return card;
 }
 
@@ -623,7 +604,6 @@ function masterOrder(m) {
 function fallbackRow(m, expanded) {
   const name = (key) => (MASTER_CHOICES.find(([k]) => k === key) || [0, key])[1];
   const live = masterOrder(m);
-  const order = live.slice(1);
   const preferred = masterOrder(m.preferred || m);
   const save = (slots) => run(async () => {
     state.master = await api('/master', 'PUT', { provider: slots[0], models: m.models, fallback: slots.filter(Boolean) });
@@ -635,12 +615,17 @@ function fallbackRow(m, expanded) {
       const until = new Date(bad.until);
       const today = until.toDateString() === new Date().toDateString();
       const back = until.toLocaleString([], { ...(today ? {} : { month: 'short', day: 'numeric' }), hour: 'numeric', minute: '2-digit' });
-      return h('span', { class: 'pill bad', title: `Skipped until ${until.toLocaleString()}. A passed test in AI Providers ends this sooner.` },
-        bad.code === 'cli_usage_limit' ? `out of usage · back ${back}` : words(bad.code));
+      return h('span', { class: 'pill bad', title: `${bad.code === 'cli_usage_limit' ? 'Out of usage. ' : ''}Skipped until ${until.toLocaleString()}. A passed test in AI Providers ends this sooner.` },
+        bad.code === 'cli_usage_limit' ? `back ${back}` : words(bad.code));
     }
-    return m.ready && !m.ready[key] ? h('span', { class: 'pill off', title: 'Skipped until it is set up in AI Providers' }, 'not set up') : [usagePill(key), key === 'nvidia' && m.nvidiaBackup ? h('span', { class: 'meta', title: 'NVIDIA limits each model by itself' }, `at its limit: ${m.nvidiaBackup}`) : null];
+    if (m.ready && !m.ready[key]) return h('span', { class: 'pill off', title: 'Skipped until it is set up in AI Providers' }, 'not set up');
+    if (key === m.provider && key === 'ollama' && !(state.ollama && state.ollama.tunnelConnected)) return h('span', { class: 'pill off' }, 'Disconnected');
+    if (!isSetUp(key)) return h('span', { class: 'pill off' }, 'Login needed');
+    const u = usageLeft(key);
+    return [u && leftPill(u.left, `${u.left}%`, u.title),
+      key === 'nvidia' && m.nvidiaBackup ? h('span', { class: 'pill off', title: `NVIDIA limits each model by itself. At its limit: ${m.nvidiaBackup}` }, 'backup') : null];
   };
-  // Model of a fallback step; the main AI's model has its own field above. The list loads on first focus.
+  // Model field, opened by a block's ▾. The list loads on first focus.
   const modelBox = (key) => {
     const provider = MASTER_PROVIDER[key];
     const list = h('datalist', { id: 'fbmodels-' + key });
@@ -655,15 +640,24 @@ function fallbackRow(m, expanded) {
       const value = pick.value.trim();
       if (value !== (m.models[key] || '')) run(async () => { state.master = await api('/master', 'PUT', { provider: m.provider, models: { ...m.models, [key]: value } }); await refresh(); }, `${name(key)} model saved`);
     });
-    return [pick, list];
+    const pop = h('span', { class: 'model-pop', hidden: true }, pick, list);
+    const show = (open) => { pop.hidden = !open; button.setAttribute('aria-expanded', String(open)); if (open) pick.focus(); };
+    const button = h('button', { type: 'button', class: 'fbtn', 'aria-expanded': 'false', 'aria-label': `${name(key)} model`,
+      title: 'Model · ' + (m.models[key] || blankModel(m.defaults[key])),
+      onmousedown: e => e.preventDefault(), // keeps focus in an open field, so the click closes it
+      onclick: () => show(pop.hidden) }, '▾');
+    pick.addEventListener('blur', () => show(false));
+    pick.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); show(false); button.focus(); } });
+    return [button, pop];
   };
-  if (!expanded) return { row: h('span', { class: 'seg' }, live.map((key, i) =>
-    h('span', { class: i ? 'ranked' : 'on' }, (i + 1) + ' ' + name(key)))) };
+  if (!expanded) return h('span', { class: 'seg' }, live.map((key, i) => {
+    const u = key && usageLeft(key);
+    return h('span', { class: i ? 'ranked' : 'on', title: u ? u.title : null }, (i + 1) + ' ' + name(key) + (u ? ` ${u.left}%` : ''));
+  }));
 
   const rest = MASTER_CHOICES.filter(([key]) => key && !preferred.includes(key) && !m.disabled?.includes(key) && isSetUp(key));
   const row = h('div', { class: 'master-slots' });
   const temporary = preferred.join() !== live.join();
-  if (temporary) row.append(h('strong', { class: 'meta' }, 'Preferred'));
   let picked = null;
   const clear = () => {
     picked = null;
@@ -680,11 +674,10 @@ function fallbackRow(m, expanded) {
   };
   function slot(key, index) {
     const ranked = index >= 0;
-    const empty = key === null;
     const box = h('span', { class: 'master-slot' + (ranked ? '' : ' spare') });
     const pick = () => { clear(); picked = key; box.classList.add('slot-picked'); };
     const label = h('button', { type: 'button', class: 'slot-label', draggable: key ? 'true' : 'false',
-      title: empty ? 'Drop a provider here' : key ? 'Drag or select ' + name(key) + ', then choose a slot' : 'Drop a provider here to enable the switch',
+      title: key ? 'Drag or select ' + name(key) + ', then choose a slot' : 'Drop a provider here to enable the switch',
       onclick: () => {
         if (picked && ranked) place(index);
         else if (picked === key) clear();
@@ -697,8 +690,9 @@ function fallbackRow(m, expanded) {
         e.dataTransfer.setData('text/plain', key);
       },
       ondragend: clear
-    }, ranked ? h('b', null, String(index + 1)) : null, empty ? 'Drop here' : name(key));
+    }, ranked ? h('b', null, String(index + 1)) : null, name(key));
     box.append(label);
+    if (ranked && key) box.append(...[status(key)].flat().filter(Boolean), ...modelBox(key));
     if (ranked) {
       box.addEventListener('dragover', e => {
         if (!picked) return;
@@ -709,22 +703,17 @@ function fallbackRow(m, expanded) {
       box.addEventListener('dragleave', e => { if (!box.contains(e.relatedTarget)) box.classList.remove('drop-here'); });
       box.addEventListener('drop', e => { e.preventDefault(); place(index); });
     }
-    if (index > 0 && !empty) box.append(h('button', { type: 'button', class: 'fbtn', title: 'Remove ' + name(key),
+    if (index > 0) box.append(h('button', { type: 'button', class: 'fbtn', title: 'Remove ' + name(key),
       onclick: () => save(preferred.filter(p => p !== key)) }, '×'));
     if (!ranked) box.append(h('button', { type: 'button', class: 'fbtn', title: 'Add ' + name(key),
       onclick: () => save([...preferred, key]) }, '+'));
     row.append(box);
   }
   preferred.forEach(slot);
-  if (rest.length) slot(null, preferred.length);
   if (preferred[0]) row.append(h('button', { type: 'button', class: 'per-assistant', onclick: () => save(['', ...preferred]) }, 'Per assistant'));
   rest.forEach(([key]) => slot(key, -1));
-  if (temporary) row.append(h('span', { class: 'live-order' }, 'Live · ' + live.map((key, i) => (i + 1) + ' ' + name(key)).join(' · ')));
-  const fields = h('div', { class: 'fborder' },
-    m.provider ? status(m.provider) : null,
-    order.length ? h('span', { class: 'meta' }, 'Fallback models') : null,
-    order.map((key, i) => h('label', { class: 'fbstep' }, h('b', null, String(i + 2)), name(key), modelBox(key), status(key))));
-  return { row, fields };
+  if (temporary) row.append(h('span', { class: 'live-order', title: 'Running order now: ' + live.map((key, i) => (i + 1) + ' ' + name(key)).join(' · ') }, 'Live · ' + name(live[0])));
+  return row;
 }
 
 function quickStatus() {
@@ -1491,10 +1480,10 @@ function activityShortcut() {
 }
 document.addEventListener('keydown', (e) => {
   if (e.code === 'KeyA' && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
-    if (e.repeat || e.defaultPrevented || e.isComposing || activity.pinned || !railEl?.isConnected ||
+    if (e.repeat || e.defaultPrevented || e.isComposing || !railEl?.isConnected ||
         e.target.isContentEditable || e.target.closest?.('input, textarea, select, [role="textbox"], dialog')) return;
     e.preventDefault();
-    openActivityPanel();
+    if (activity.pinned) setRailOpen(false); else openActivityPanel();
     return;
   }
   if (e.key !== 'Escape' || e.isComposing || document.querySelector('dialog[open]')) return;
@@ -1619,7 +1608,7 @@ function activityContent() {
     h('h2', null, h('span', { class: 'grow' }, 'Activity'),
       problems ? h('span', { class: 'pill bad' }, `${problems} failed`) : null,
       workBadge(),
-      h('button', { type: 'button', class: 'pin', title: 'Close (Esc)', onclick: () => setRailOpen(false) }, '×')),
+      h('button', { type: 'button', class: 'pin', title: 'Close (Shift + A or Esc)', onclick: () => setRailOpen(false) }, '×')),
     activityTiles(),
     h('div', { class: 'actions x' },
       h('button', { type: 'button', onclick: () => { checkWork(); loadActivity(); } }, 'Refresh'),
