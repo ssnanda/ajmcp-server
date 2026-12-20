@@ -18,6 +18,7 @@ const VIEWS = ['dashboard', 'providers', 'connections', 'github', 'spam', 'follo
 const fromHash = () => { const k = location.hash.slice(1); return k === 'logins' ? 'providers' : VIEWS.includes(k) ? k : 'dashboard'; };
 let view = fromHash();
 function go(v) {
+  openSection = null;
   view = v; history.replaceState(null, '', v === 'dashboard' ? location.pathname + location.search : '#' + v); render();
   if (v !== 'dashboard') { const p = document.querySelector('.split .panel'); if (p) p.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
 }
@@ -561,17 +562,17 @@ function masterBar() {
   const m = state.master || { provider: '', models: {}, sites: [] };
   const saveMaster = (provider, mm, text) => run(async () => { state.master = await api('/master', 'PUT', { provider, models: mm }); await refresh(); }, text);
   const choose = (provider) => saveMaster(provider, m.models, provider ? 'All AI now runs on ' + (MASTER_CHOICES.find(([k]) => k === provider) || [0, provider])[1] : 'Each assistant uses its own provider again');
-  const expanded = openSections.has('master');
+  const expanded = openSection === 'master';
   const toggle = () => {
-    if (expanded) openSections.delete('master');
-    else openSections.add('master');
+    openSection = expanded ? null : 'master';
+    if (!expanded) closeTimeouts();
     const panel = masterBar();
     card.replaceWith(panel);
     panel.querySelector('.master-toggle').focus();
   };
   const { row, fields } = fallbackRow(m, expanded, choose);
   const heading = h('button', { type: 'button', class: 'master-toggle', 'aria-expanded': String(expanded), onclick: toggle },
-    h('strong', null, 'AI master switch'), expanded ? null : row);
+    h('strong', null, 'AI master switch'), expanded ? collapseLabel() : row);
   const card = h('section', { class: 'card master' + (m.provider ? ' is-on' : '') },
     h('div', { class: 'mhead' }, heading, expanded ? row : null));
   if (!expanded) return card;
@@ -702,12 +703,42 @@ function sitesTab() {
   return [h('div', { class: 'split' }, tree, h('section', { class: 'card panel' }, ...panel))];
 }
 
-const openSections = new Set();   // collapsible cards the user has expanded (collapsed by default)
+let openSection = null; // Only one dashboard control can be expanded.
+
+function closeMaster() {
+  const master = app.querySelector('.controls .master');
+  if (master && master.querySelector('.master-toggle[aria-expanded="true"]')) {
+    const restoreFocus = master.contains(document.activeElement);
+    const panel = masterBar();
+    master.replaceWith(panel);
+    if (restoreFocus) panel.querySelector('.master-toggle').focus();
+  }
+}
+
+function closeTimeouts() {
+  const timeouts = app.querySelector('.controls details.fold[open]');
+  if (timeouts) {
+    if (timeouts.contains(document.activeElement)) timeouts.querySelector('summary').focus();
+    timeouts.open = false;
+  }
+}
+
+function collapseLabel() {
+  return h('span', { class: 'collapse-label' }, 'Collapse');
+}
 
 function collapsible(id, title, summary, ...children) {
-  const d = h('details', { class: 'card fold', open: openSections.has(id) || null },
-    h('summary', null, h('span', { class: 'grow' }, title), summary), ...children);
-  d.addEventListener('toggle', () => { d.open ? openSections.add(id) : openSections.delete(id); });
+  const d = h('details', { class: 'card fold', open: openSection === id },
+    h('summary', null, h('span', { class: 'grow' }, title), summary, collapseLabel()), ...children);
+  d.addEventListener('toggle', () => {
+    if (!d.isConnected) return;
+    if (d.open) {
+      openSection = id;
+      closeMaster();
+    } else if (openSection === id) {
+      openSection = null;
+    }
+  });
   return d;
 }
 
@@ -1309,7 +1340,13 @@ function setRailOpen(open) {
   railEl?.classList.toggle('open', open);
   paintRail();
 }
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && activity.pinned) setRailOpen(false); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || e.isComposing) return;
+  if (activity.pinned) setRailOpen(false);
+  openSection = null;
+  closeMaster();
+  closeTimeouts();
+});
 
 function activityRail() {
   if (!activity.loaded) loadActivity();

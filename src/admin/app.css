@@ -310,6 +310,8 @@ label.check input { width: auto; min-height: 0; }
 .dash-main { min-width: 0; }
 .controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: start; margin-bottom: 14px; }
 .controls > .card { margin: 0; }
+.controls .collapse-label { color: var(--accent); font-size: 12px; font-weight: 600; text-transform: none; letter-spacing: normal; text-decoration: underline; text-underline-offset: 2px; }
+.controls details:not([open]) > summary .collapse-label { display: none; }
 .controls details.fold > summary { padding: 8px 12px; gap: 6px; min-height: 46px; }
 .controls details.fold[open] { width: min(360px, 100%); }
 .controls .fold .sub { padding: 8px; }
