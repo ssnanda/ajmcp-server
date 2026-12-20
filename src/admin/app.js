@@ -1593,7 +1593,7 @@ function activityContent() {
       h('td', { class: 'x' }, e.sessionId != null ? '#' + e.sessionId : e.conversation ? h('code', { title: 'Chat id (no session sent by the client)' }, e.conversation) : '—', items.length > 1 ? h('span', { class: 'meta' }, ` · ${items.length} messages`) : (e.chars != null ? h('span', { class: 'meta' }, ` · ${e.chars} chars`) : null),
         // The customer, when the caller sent their details (name · email · phone).
         (items.find((x) => x.visitor) || {}).visitor ? h('div', { class: 'meta', title: 'Customer' }, (items.find((x) => x.visitor)).visitor) : null),
-      h('td', null, h('span', { class: 'pill ' + (e.running ? 'off' : bad ? 'bad' : 'on') }, e.running ? 'running…' : String(e.status))),
+      h('td', null, h('span', { class: 'pill ' + (e.running ? 'off' : bad ? 'bad' : 'on') }, e.running ? 'running…' : (bad ? 'Failed · ' : 'Passed · ') + e.status)),
       h('td', null, took(e.ms)),
       h('td', { class: 'x' }, e.error ? words(e.error) + (e.host ? ` (${e.host})` : '') : (e.parseError || (e.policyCount != null ? e.policyCount + (e.policyCount === 1 ? ' policy' : ' policies') : e.running ? '' : 'ok')), bad && e.fallback ? h('div', { class: 'meta' }, words(e.fallback)) : null, failed && !bad ? h('span', { class: 'meta' }, ` · ${failed} failed earlier`) : null,
         e.purpose === 'insurance' && e.route === '/v1/assistant' ? h('button', { class: 'audit-toggle', onclick: () => insuranceDetail(e) }, 'Details') : null,
