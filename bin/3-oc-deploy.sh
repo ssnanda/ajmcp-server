@@ -88,6 +88,33 @@ show_admin_login() {
   echo ""
 }
 
+# Every release has its own version tag, and the cluster's nightly pruner only trims history within a tag, so old
+# releases would fill the image registry. Keep the newest KEEP_IMAGES version tags, plus any image a pod or the
+# Deployment still uses. Runs only after a good rollout; a problem here never fails the deploy.
+KEEP_IMAGES=5
+prune_old_images() {
+  local old tag
+  oc get imagestream "$APP" -n "$PROJECT" -o json > "$TMP/imagestream.json" || return 1
+  oc get pods,deployments -n "$PROJECT" -o json > "$TMP/in-use.json" || return 1
+  old="$(node - "$TMP/imagestream.json" "$TMP/in-use.json" "$KEEP_IMAGES" "$VERSION" <<'NODE'
+const fs = require('fs');
+const [streamFile, useFile, keep, current] = process.argv.slice(2);
+const inUse = fs.readFileSync(useFile, 'utf8');
+const tags = (JSON.parse(fs.readFileSync(streamFile, 'utf8')).status.tags || [])
+  .filter(t => /^\d+\.\d+\.\d+([.-][A-Za-z0-9.-]+)?$/.test(t.tag) && t.items && t.items.length)
+  .sort((a, b) => Date.parse(b.items[0].created) - Date.parse(a.items[0].created));
+for (const t of tags.slice(Number(keep))) {
+  if (t.tag !== current && !t.items.some(i => inUse.includes(i.image))) console.log(t.tag);
+}
+NODE
+)" || return 1
+  [[ -n "$old" ]] || return 0
+  echo "Removing old image versions (keeping the newest $KEEP_IMAGES): $(echo "$old" | tr '\n' ' ')"
+  while read -r tag; do
+    oc delete imagestreamtag "$APP:$tag" -n "$PROJECT" --ignore-not-found=true </dev/null >/dev/null || return 1
+  done <<< "$old"
+}
+
 for binary in oc node mktemp sed cp; do
   command -v "$binary" >/dev/null 2>&1 || { echo "ERROR: Missing $binary" >&2; exit 1; }
 done
@@ -320,6 +347,8 @@ if ! oc rollout status "deployment/$APP" -n "$PROJECT" --timeout=240s; then
   echo "Inspect: oc logs deployment/$APP -n '$PROJECT' --all-containers=true" >&2
   exit 1
 fi
+
+prune_old_images || echo "WARNING: Old image cleanup did not finish; the deployment itself is fine." >&2
 
 echo ""
 echo "Deployed AJMCP $VERSION ($DIGEST)"
